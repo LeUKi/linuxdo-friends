@@ -1,0 +1,791 @@
+{
+  "generatedAt": "2026-10-02T12:03:55.178Z",
+  "status": "complete",
+  "inputs": {
+    "current": {
+      "complete": true,
+      "terminalCompleteFile": null,
+      "latestFile": "reports/report-1790942607951.json",
+      "meta": {
+        "variant": "current",
+        "width": 1280,
+        "scrollMode": "inner",
+        "shadow": false,
+        "theme": "light",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+        "selectedMatrixSize": 100,
+        "matrixPhase": "all",
+        "resourceInstrumentation": false
+      },
+      "sourcesBySize": {
+        "100": {
+          "cold": {
+            "file": "reports/report-1790942355015.json",
+            "mtime": "2026-10-02T11:59:15.014Z",
+            "phase": "complete",
+            "step": null,
+            "size": "100",
+            "component": "cold",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 100,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              100
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "reports/report-1790942355015.json",
+            "mtime": "2026-10-02T11:59:15.014Z",
+            "phase": "complete",
+            "step": null,
+            "size": "100",
+            "component": "warm",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 100,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              100
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          }
+        },
+        "1000": {
+          "cold": {
+            "file": "reports/report-1790942300345.json",
+            "mtime": "2026-10-02T11:58:20.344Z",
+            "phase": "complete",
+            "step": null,
+            "size": "1000",
+            "component": "cold",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 1000,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              1000
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "reports/report-1790942300345.json",
+            "mtime": "2026-10-02T11:58:20.344Z",
+            "phase": "complete",
+            "step": null,
+            "size": "1000",
+            "component": "warm",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 1000,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              1000
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          }
+        },
+        "5000": {
+          "cold": {
+            "file": "reports/report-1790942400599.json",
+            "mtime": "2026-10-02T12:00:00.597Z",
+            "phase": "cold-complete",
+            "step": null,
+            "size": "5000",
+            "component": "cold",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 5000,
+              "matrixPhase": "cold",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              5000
+            ],
+            "matrixPhase": "cold",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "4 warm batch reports",
+            "files": [
+              "reports/report-1790942494436.json",
+              "reports/report-1790942532230.json",
+              "reports/report-1790942569983.json",
+              "reports/report-1790942607951.json"
+            ],
+            "mtime": "2026-10-02T12:03:27.951Z",
+            "phase": "warm-complete",
+            "step": null,
+            "size": "5000",
+            "component": "warm",
+            "meta": {
+              "variant": "current",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 5000,
+              "matrixPhase": "warm",
+              "warmBatch": 1,
+              "warmBatchCount": 4,
+              "warmBatchRounds": 5,
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              5000
+            ],
+            "matrixPhase": "warm",
+            "warmBatchProtocol": {
+              "batches": 4,
+              "roundsPerBatch": 5,
+              "samplesPerDirection": 20
+            },
+            "metricVersion": 2
+          }
+        }
+      }
+    },
+    "baseline": {
+      "complete": true,
+      "terminalCompleteFile": null,
+      "latestFile": "reports/report-1790940937395.json",
+      "meta": {
+        "variant": "baseline",
+        "width": 1280,
+        "scrollMode": "inner",
+        "shadow": false,
+        "theme": "light",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+        "selectedMatrixSize": 100,
+        "matrixPhase": "all",
+        "resourceInstrumentation": false
+      },
+      "sourcesBySize": {
+        "100": {
+          "cold": {
+            "file": "reports/report-1790940739691.json",
+            "mtime": "2026-10-02T11:32:19.690Z",
+            "phase": "complete",
+            "step": null,
+            "size": "100",
+            "component": "cold",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 100,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              100
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "reports/report-1790940739691.json",
+            "mtime": "2026-10-02T11:32:19.690Z",
+            "phase": "complete",
+            "step": null,
+            "size": "100",
+            "component": "warm",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 100,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              100
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          }
+        },
+        "1000": {
+          "cold": {
+            "file": "reports/report-1790940937395.json",
+            "mtime": "2026-10-02T11:35:37.394Z",
+            "phase": "complete",
+            "step": null,
+            "size": "1000",
+            "component": "cold",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 1000,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              1000
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "reports/report-1790940937395.json",
+            "mtime": "2026-10-02T11:35:37.394Z",
+            "phase": "complete",
+            "step": null,
+            "size": "1000",
+            "component": "warm",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 1000,
+              "matrixPhase": "all",
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              1000
+            ],
+            "matrixPhase": "all",
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          }
+        },
+        "5000": {
+          "cold": {
+            "file": "reports/report-1790938287383.json",
+            "mtime": "2026-10-02T10:51:27.384Z",
+            "phase": "checkpoint",
+            "step": "cold-complete",
+            "size": "5000",
+            "component": "cold",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 5000,
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              5000
+            ],
+            "matrixPhase": null,
+            "warmBatchProtocol": null,
+            "metricVersion": 2
+          },
+          "warm": {
+            "file": "4 warm batch reports",
+            "files": [
+              "reports/report-1790940145872.json",
+              "reports/report-1790940339003.json",
+              "reports/report-1790940500090.json",
+              "reports/report-1790940662682.json"
+            ],
+            "mtime": "2026-10-02T11:31:02.681Z",
+            "phase": "warm-complete",
+            "step": null,
+            "size": "5000",
+            "component": "warm",
+            "meta": {
+              "variant": "baseline",
+              "width": 1280,
+              "scrollMode": "inner",
+              "shadow": false,
+              "theme": "light",
+              "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+              "selectedMatrixSize": 5000,
+              "matrixPhase": "warm",
+              "warmBatch": 1,
+              "warmBatchCount": 4,
+              "warmBatchRounds": 5,
+              "resourceInstrumentation": false
+            },
+            "rounds": 20,
+            "matrixSizes": [
+              5000
+            ],
+            "matrixPhase": "warm",
+            "warmBatchProtocol": {
+              "batches": 4,
+              "roundsPerBatch": 5,
+              "samplesPerDirection": 20
+            },
+            "metricVersion": 2
+          }
+        }
+      }
+    }
+  },
+  "metadata": {
+    "comparable": true,
+    "values": {
+      "width": {
+        "current": 1280,
+        "baseline": 1280
+      },
+      "scrollMode": {
+        "current": "inner",
+        "baseline": "inner"
+      },
+      "shadow": {
+        "current": false,
+        "baseline": false
+      },
+      "theme": {
+        "current": "light",
+        "baseline": "light"
+      },
+      "selectedMatrixSize": {
+        "current": 100,
+        "baseline": 100
+      },
+      "matrixPhase": {
+        "current": "all",
+        "baseline": "all"
+      },
+      "resourceInstrumentation": {
+        "current": false,
+        "baseline": false
+      }
+    },
+    "userAgent": {
+      "current": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+      "baseline": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0"
+    }
+  },
+  "activeErrors": [],
+  "criteria": {
+    "warmMedianLargeListReductionPercent": 50,
+    "smallListMaxRegressionMs": 5,
+    "smallListMaxRegressionBaselinePercent": 10,
+    "maxMountedLimit": 80,
+    "interpretation": "1000/5000 warm median must be at least 50% faster than baseline; 100-item warm median may regress by at most max(5ms, 10% of baseline); p95 is reported but is not a pass gate; max mounted stays <= 80"
+  },
+  "checks": {
+    "pass": true,
+    "pending": [],
+    "items": [
+      {
+        "name": "100 warm.feed warm median regression <= max(5ms, 10% baseline)",
+        "pass": true,
+        "current": 23,
+        "baseline": 111,
+        "improvementPercent": 79.28,
+        "allowedCurrentMedian": 122.1,
+        "requiredImprovementPercent": null,
+        "allowedRegressionMs": 11.1
+      },
+      {
+        "name": "100 warm.finds warm median regression <= max(5ms, 10% baseline)",
+        "pass": true,
+        "current": 23,
+        "baseline": 119,
+        "improvementPercent": 80.67,
+        "allowedCurrentMedian": 130.9,
+        "requiredImprovementPercent": null,
+        "allowedRegressionMs": 11.9
+      },
+      {
+        "name": "100 max mounted <= 80",
+        "pass": true,
+        "current": 17,
+        "baseline": 100
+      },
+      {
+        "name": "1000 warm.feed warm median reduction >= 50%",
+        "pass": true,
+        "current": 28,
+        "baseline": 1062,
+        "improvementPercent": 97.36,
+        "allowedCurrentMedian": 531,
+        "requiredImprovementPercent": 50,
+        "allowedRegressionMs": null
+      },
+      {
+        "name": "1000 warm.finds warm median reduction >= 50%",
+        "pass": true,
+        "current": 28,
+        "baseline": 1200,
+        "improvementPercent": 97.67,
+        "allowedCurrentMedian": 600,
+        "requiredImprovementPercent": 50,
+        "allowedRegressionMs": null
+      },
+      {
+        "name": "1000 max mounted <= 80",
+        "pass": true,
+        "current": 17,
+        "baseline": 1000
+      },
+      {
+        "name": "5000 warm.feed warm median reduction >= 50%",
+        "pass": true,
+        "current": 37,
+        "baseline": 6299,
+        "improvementPercent": 99.41,
+        "allowedCurrentMedian": 3149.5,
+        "requiredImprovementPercent": 50,
+        "allowedRegressionMs": null
+      },
+      {
+        "name": "5000 warm.finds warm median reduction >= 50%",
+        "pass": true,
+        "current": 30,
+        "baseline": 6588,
+        "improvementPercent": 99.54,
+        "allowedCurrentMedian": 3294,
+        "requiredImprovementPercent": 50,
+        "allowedRegressionMs": null
+      },
+      {
+        "name": "5000 max mounted <= 80",
+        "pass": true,
+        "current": 17,
+        "baseline": 5000
+      }
+    ]
+  },
+  "comparisons": {
+    "100": {
+      "cold.feedEnter": {
+        "current": {
+          "median": 125,
+          "p95": 253,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 204,
+          "p95": 230,
+          "samples": 20
+        },
+        "medianImprovementPercent": 38.73,
+        "p95ImprovementPercent": -10,
+        "medianRatio": 0.61,
+        "p95Ratio": 1.1
+      },
+      "cold.findsEnter": {
+        "current": {
+          "median": 132,
+          "p95": 188,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 209,
+          "p95": 252,
+          "samples": 20
+        },
+        "medianImprovementPercent": 36.84,
+        "p95ImprovementPercent": 25.4,
+        "medianRatio": 0.63,
+        "p95Ratio": 0.75
+      },
+      "warm.feed": {
+        "current": {
+          "median": 23,
+          "p95": 29,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 111,
+          "p95": 134,
+          "samples": 20
+        },
+        "medianImprovementPercent": 79.28,
+        "p95ImprovementPercent": 78.36,
+        "medianRatio": 0.21,
+        "p95Ratio": 0.22
+      },
+      "warm.finds": {
+        "current": {
+          "median": 23,
+          "p95": 41,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 119,
+          "p95": 146,
+          "samples": 20
+        },
+        "medianImprovementPercent": 80.67,
+        "p95ImprovementPercent": 71.92,
+        "medianRatio": 0.19,
+        "p95Ratio": 0.28
+      },
+      "maxMounted": {
+        "current": {
+          "feedCards": 9,
+          "findsCards": 8,
+          "virtualRows": 17,
+          "totalCards": 17
+        },
+        "baseline": {
+          "feedCards": 100,
+          "findsCards": 100,
+          "virtualRows": 0,
+          "totalCards": 100
+        },
+        "currentMaxTotalCards": 17,
+        "baselineMaxTotalCards": 100,
+        "currentWithin80": true
+      },
+      "protocol": {
+        "current": null,
+        "baseline": null
+      }
+    },
+    "1000": {
+      "cold.feedEnter": {
+        "current": {
+          "median": 126,
+          "p95": 195,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 1007,
+          "p95": 1175,
+          "samples": 20
+        },
+        "medianImprovementPercent": 87.49,
+        "p95ImprovementPercent": 83.4,
+        "medianRatio": 0.13,
+        "p95Ratio": 0.17
+      },
+      "cold.findsEnter": {
+        "current": {
+          "median": 125,
+          "p95": 242,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 1153,
+          "p95": 1498,
+          "samples": 20
+        },
+        "medianImprovementPercent": 89.16,
+        "p95ImprovementPercent": 83.85,
+        "medianRatio": 0.11,
+        "p95Ratio": 0.16
+      },
+      "warm.feed": {
+        "current": {
+          "median": 28,
+          "p95": 49,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 1062,
+          "p95": 2344,
+          "samples": 20
+        },
+        "medianImprovementPercent": 97.36,
+        "p95ImprovementPercent": 97.91,
+        "medianRatio": 0.03,
+        "p95Ratio": 0.02
+      },
+      "warm.finds": {
+        "current": {
+          "median": 28,
+          "p95": 51,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 1200,
+          "p95": 1911,
+          "samples": 20
+        },
+        "medianImprovementPercent": 97.67,
+        "p95ImprovementPercent": 97.33,
+        "medianRatio": 0.02,
+        "p95Ratio": 0.03
+      },
+      "maxMounted": {
+        "current": {
+          "feedCards": 9,
+          "findsCards": 8,
+          "virtualRows": 17,
+          "totalCards": 17
+        },
+        "baseline": {
+          "feedCards": 1000,
+          "findsCards": 1000,
+          "virtualRows": 0,
+          "totalCards": 1000
+        },
+        "currentMaxTotalCards": 17,
+        "baselineMaxTotalCards": 1000,
+        "currentWithin80": true
+      },
+      "protocol": {
+        "current": null,
+        "baseline": null
+      }
+    },
+    "5000": {
+      "cold.feedEnter": {
+        "current": {
+          "median": 181,
+          "p95": 215,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 6761,
+          "p95": 9483,
+          "samples": 20
+        },
+        "medianImprovementPercent": 97.32,
+        "p95ImprovementPercent": 97.73,
+        "medianRatio": 0.03,
+        "p95Ratio": 0.02
+      },
+      "cold.findsEnter": {
+        "current": {
+          "median": 167,
+          "p95": 194,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 6176,
+          "p95": 9180,
+          "samples": 20
+        },
+        "medianImprovementPercent": 97.3,
+        "p95ImprovementPercent": 97.89,
+        "medianRatio": 0.03,
+        "p95Ratio": 0.02
+      },
+      "warm.feed": {
+        "current": {
+          "median": 37,
+          "p95": 74,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 6299,
+          "p95": 9028,
+          "samples": 20
+        },
+        "medianImprovementPercent": 99.41,
+        "p95ImprovementPercent": 99.18,
+        "medianRatio": 0.01,
+        "p95Ratio": 0.01
+      },
+      "warm.finds": {
+        "current": {
+          "median": 30,
+          "p95": 35,
+          "samples": 20
+        },
+        "baseline": {
+          "median": 6588,
+          "p95": 10969,
+          "samples": 20
+        },
+        "medianImprovementPercent": 99.54,
+        "p95ImprovementPercent": 99.68,
+        "medianRatio": 0,
+        "p95Ratio": 0
+      },
+      "maxMounted": {
+        "current": {
+          "feedCards": 9,
+          "findsCards": 8,
+          "virtualRows": 17,
+          "totalCards": 17
+        },
+        "baseline": {
+          "feedCards": 5000,
+          "findsCards": 5000,
+          "virtualRows": 0,
+          "totalCards": 5000
+        },
+        "currentMaxTotalCards": 17,
+        "baselineMaxTotalCards": 5000,
+        "currentWithin80": true
+      },
+      "protocol": {
+        "current": {
+          "batches": 4,
+          "roundsPerBatch": 5,
+          "samplesPerDirection": 20
+        },
+        "baseline": {
+          "batches": 4,
+          "roundsPerBatch": 5,
+          "samplesPerDirection": 20
+        }
+      }
+    }
+  }
+}

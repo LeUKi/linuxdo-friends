@@ -1,0 +1,8 @@
+
+ RUN  v4.1.9 /Users/lafish/Documents/ld-friends
+
+
+ Test Files  4 passed (4)
+      Tests  70 passed (70)
+   Start at  23:02:06
+   Duration  3.28s (transform 821ms, setup 0ms, import 1.42s, tests 1.71s, environment 3.04s)

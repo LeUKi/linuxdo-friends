@@ -1,16 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 import { defaultAppState } from "./defaultState";
+import { parseDredgeExpression } from "./dredgeExpression";
 import {
   archiveLaoFindsItem,
+  evaluateDredgeRuleConditions,
+  dredgeRuleMatches,
   clearLaoFindsItems,
   collectLaoFindsItems,
   deleteLaoFindsItem,
   markLaoFindsItemRead,
+  normalizeDredgeRule,
   normalizeDredgeRules,
   removeDredgeRule,
   upsertDredgeRule
 } from "./laoFinds";
-import type { ActivityItem, AppState, DredgeRule } from "../shared/types";
+import type { ActivityItem, AppState, DredgeRule, LegacyDredgeRule } from "../shared/types";
 
 describe("lao finds collection", () => {
   it("collects nothing when there are no rules", () => {
@@ -219,14 +223,14 @@ describe("lao finds collection", () => {
     });
 
     expect(state.dredgeRules[0]).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 4,
       id: "rule-1",
       name: "AI",
       mode: "allow",
-      usernames: ["neo"],
-      kinds: ["topic", "reply"],
-      patterns: ["AI  工具"]
+      usernames: ["neo"]
     });
+    expect(caseKinds(state.dredgeRules[0])).toEqual(["topic", "reply"]);
+    expect(state.dredgeRules[0].cases.map((ruleCase) => ruleCase.expression)).toEqual(rule({ kinds: ["topic", "reply"], patterns: ["AI  工具"] }).cases.map((ruleCase) => ruleCase.expression));
   });
 
   it("uses a random uppercase default name when a current rule name is blank", () => {
@@ -258,17 +262,17 @@ describe("lao finds collection", () => {
       patterns: []
     });
 
-    expect(state.dredgeRules[0].kinds).toEqual(["topic", "reply", "boost", "reaction"]);
+    expect(caseKinds(state.dredgeRules[0])).toEqual(["topic", "reply", "boost", "reaction"]);
   });
 
-  it("drops legacy keyword-only rules and invalid current regex rules during normalization", () => {
-    const normalized = normalizeDredgeRules([
-      { id: "legacy", name: "Legacy", enabled: true, usernames: "all", kinds: ["topic"], keywords: ["AI"] },
+  it("rejects unsupported and invalid rules without silently dropping them", () => {
+    expect(() => normalizeDredgeRules([
+      { id: "legacy", name: "Legacy", enabled: true, usernames: "all", kinds: ["topic"], keywords: ["AI"] }
+    ])).toThrow("版本不支持");
+    expect(() => normalizeDredgeRules([
       { schemaVersion: 2, id: "invalid", name: "Invalid", enabled: true, mode: "allow", usernames: "all", kinds: ["topic"], patterns: ["["] },
       rule({ id: "valid", patterns: ["AI"] })
-    ]);
-
-    expect(normalized.map((item) => item.id)).toEqual(["valid"]);
+    ])).toThrow("正则表达式无效");
   });
 
   it("does not retroactively collect cached activity when a rule is edited", () => {
@@ -361,12 +365,139 @@ describe("lao finds collection", () => {
   });
 });
 
+describe("dredge expression migration", () => {
+  it("preserves identity, metadata, and v2 matching across all five kinds", () => {
+    const legacy: LegacyDredgeRule = {
+      schemaVersion: 2, id: "migration", name: "Saved rule", mode: "allow", enabled: true,
+      usernames: ["neo"], kinds: ["topic", "reply", "boost", "reaction", "like"],
+      patterns: ["A[Ii]", "旧名字"], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z"
+    };
+    const migrated = normalizeDredgeRule(legacy);
+    expect(migrated).toMatchObject({ schemaVersion: 4, id: legacy.id, name: legacy.name, createdAt: legacy.createdAt, updatedAt: legacy.updatedAt });
+    expect(caseKinds(migrated)).toEqual(legacy.kinds);
+    expect(migrated).not.toHaveProperty("patterns");
+    expect(normalizeDredgeRule(migrated)).toEqual(migrated);
+    const candidates = legacy.kinds.flatMap((kind) => [
+      activity({ id: `${kind}-hit`, kind, title: "ai 工具" }),
+      activity({ id: `${kind}-miss`, kind, title: "普通内容" }),
+      activity({ id: `${kind}-wrong-user`, kind, username: "ada", title: "AI" })
+    ]);
+    const base = withRules([migrated], "2026-06-29T00:00:00.000Z");
+    const result = collectLaoFindsItems(base, candidates);
+    expect(Object.keys(result.state.laoFindsItems)).toEqual([
+      "topic-hit", "reply-hit", "boost-hit", "reaction-hit", "reaction-miss", "like-hit", "like-miss"
+    ]);
+    expect(result.state.laoFindsStartedAt).toBe(base.laoFindsStartedAt);
+    expect(result.state.laoFindsItems["reply-hit"].matchedRuleIds).toEqual([legacy.id]);
+  });
+
+  it("evaluates topic predicates for like and reaction instead of bypassing the entire expression", () => {
+    const expression = parseDredgeExpression("topic() == 123");
+    if (!expression.ok) throw new Error("fixture must parse");
+    const current = withCaseExpression(rule({}), expression.expression);
+    const result = collectLaoFindsItems(withRules([current], "2026-06-29T00:00:00.000Z"), [
+      activity({ id: "like-hit", kind: "like", topicId: 123 }),
+      activity({ id: "like-miss", kind: "like", topicId: 456 }),
+      activity({ id: "reaction-missing", kind: "reaction", topicId: undefined })
+    ]);
+    expect(Object.keys(result.state.laoFindsItems)).toEqual(["like-hit"]);
+  });
+
+  it("does not reset the start point for equivalent formatting or singleton expression groups", () => {
+    const parsed = parseDredgeExpression("topic() == 123 && contain(text(), \"补货\")");
+    const equivalent = parseDredgeExpression(" (topic() == 123 && contain(text(), \"补货\")) ");
+    if (!parsed.ok || !equivalent.ok || !parsed.expression) throw new Error("fixture must parse");
+    const saved = withCaseExpression(rule({ id: "saved" }), parsed.expression);
+    const base = withRules([saved], "2026-06-29T00:00:00.000Z");
+    expect(upsertDredgeRule(base, { id: saved.id, cases: withCaseExpression(saved, equivalent.expression).cases }).laoFindsStartedAt).toBe(base.laoFindsStartedAt);
+    const grouped = { type: "any" as const, children: [parsed.expression] };
+    expect(upsertDredgeRule(base, { id: saved.id, cases: withCaseExpression(saved, grouped).cases }).laoFindsStartedAt).toBe(base.laoFindsStartedAt);
+  });
+
+  it("keeps legacy patch compatibility while rejecting mixed expression formats", () => {
+    const saved = rule({ id: "saved", patterns: ["AI"] });
+    const base = withRules([saved], "2026-06-29T00:00:00.000Z");
+    const renamed = upsertDredgeRule(base, { schemaVersion: 2, id: "saved", name: "Renamed" });
+    expect(renamed.dredgeRules[0]).toMatchObject({ schemaVersion: 4, name: "Renamed", cases: saved.cases });
+    expect(renamed.laoFindsStartedAt).toBe(base.laoFindsStartedAt);
+    expect(() => upsertDredgeRule(base, { id: "saved", schemaVersion: 3, expression: null, patterns: ["AI"] })).toThrow("不能同时包含");
+  });
+
+  it("preserves existing case kinds when an old v3-style expression patch updates a v4 rule", () => {
+    const parsed = parseDredgeExpression("topic() == 123");
+    if (!parsed.ok) throw new Error("fixture must parse");
+    const saved = rule({ id: "saved", kinds: ["reply"], patterns: [] });
+    const base = withRules([saved], "2026-06-29T00:00:00.000Z");
+    const next = upsertDredgeRule(base, { id: "saved", expression: parsed.expression });
+
+    expect(caseKinds(next.dredgeRules[0])).toEqual(["reply"]);
+    expect(next.dredgeRules[0].cases).toHaveLength(1);
+    expect(next.dredgeRules[0].cases[0].expression).toEqual(parsed.expression);
+  });
+
+  it("rejects old kind-only patches when existing v4 cases have different expressions", () => {
+    const left = parseDredgeExpression("topic() == 1");
+    const right = parseDredgeExpression("topic() == 2");
+    if (!left.ok || !right.ok) throw new Error("fixture must parse");
+    const saved = rule({ id: "saved", kinds: ["reply", "boost"], patterns: [] });
+    const mixed = {
+      ...saved,
+      cases: saved.cases.map((ruleCase, index) => ({ ...ruleCase, expression: index === 0 ? left.expression : right.expression }))
+    };
+    expect(() => upsertDredgeRule(withRules([mixed], "2026-06-29T00:00:00.000Z"), { id: "saved", kinds: ["reply"] })).toThrow("无法表示多个条件组");
+  });
+
+  it("rejects malformed ASTs and duplicate rule ids before changing state", () => {
+    expect(() => normalizeDredgeRule({ ...rule({}), cases: [{ id: "bad", kind: "topic", expression: { type: "anything" } }] })).toThrow("表达式无效");
+    expect(() => normalizeDredgeRules([rule({ id: "same" }), rule({ id: "same" })])).toThrow("ID 重复");
+  });
+
+  it("rejects invalid v4 case fields and empty explicit source users", () => {
+    const base = rule({});
+    expect(() => normalizeDredgeRule({ ...base, usernames: [] })).toThrow("至少需要选择");
+    for (const usernames of [undefined, null, 123, ["neo", null], [""]]) {
+      expect(() => normalizeDredgeRule({ ...base, usernames })).toThrow("明确选择动态来源用户");
+    }
+    expect(() => normalizeDredgeRule({ ...base, cases: [{ id: "same", kind: "reply", expression: null }, { id: "same", kind: "boost", expression: null }] })).toThrow("条件组 ID 重复");
+    expect(() => normalizeDredgeRule({ ...base, cases: [{ id: "bad-kind", kind: "bad", expression: null }] })).toThrow("条件组类型不正确");
+    expect(() => normalizeDredgeRule({ ...base, kinds: ["reply"] })).toThrow("新版打捞规则不能同时包含旧版类型");
+  });
+
+  it("keeps v3 selected-kind behavior equivalent for allow and block rules", () => {
+    const parsed = parseDredgeExpression("topic() == 123");
+    if (!parsed.ok) throw new Error("fixture must parse");
+    const allow = normalizeDredgeRule({
+      schemaVersion: 3, id: "allow-v3", name: "Allow v3", enabled: true, mode: "allow",
+      usernames: "all", kinds: ["reply", "boost"], expression: parsed.expression,
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z"
+    });
+    const allowResult = collectLaoFindsItems(withRules([allow], "2026-06-29T00:00:00.000Z"), [
+      activity({ id: "reply-hit", kind: "reply", topicId: 123 }),
+      activity({ id: "boost-hit", kind: "boost", topicId: 123 }),
+      activity({ id: "topic-out", kind: "topic", topicId: 123 }),
+      activity({ id: "reply-miss", kind: "reply", topicId: 456 })
+    ]);
+    expect(Object.keys(allowResult.state.laoFindsItems)).toEqual(["reply-hit", "boost-hit"]);
+
+    const block = normalizeDredgeRule({
+      schemaVersion: 3, id: "block-v3", name: "Block v3", enabled: true, mode: "block",
+      usernames: "all", kinds: ["reply"], expression: parsed.expression,
+      createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z"
+    });
+    const blocked = collectLaoFindsItems(withRules([rule({ id: "allow-all-reply", kinds: ["reply"], patterns: [] }), block], "2026-06-29T00:00:00.000Z"), [
+      activity({ id: "blocked", kind: "reply", topicId: 123 }),
+      activity({ id: "kept", kind: "reply", topicId: 456 })
+    ]);
+    expect(Object.keys(blocked.state.laoFindsItems)).toEqual(["kept"]);
+  });
+});
+
 function withRules(rules: DredgeRule[], laoFindsStartedAt?: string): AppState {
   return { ...defaultAppState, dredgeRules: rules, laoFindsStartedAt };
 }
 
-function rule(patch: Partial<DredgeRule>): DredgeRule {
-  return {
+function rule(patch: Partial<LegacyDredgeRule>): DredgeRule {
+  return normalizeDredgeRule({
     schemaVersion: 2,
     id: "rule",
     name: "规则",
@@ -378,7 +509,7 @@ function rule(patch: Partial<DredgeRule>): DredgeRule {
     createdAt: "2026-06-30T00:00:00.000Z",
     updatedAt: "2026-06-30T00:00:00.000Z",
     ...patch
-  };
+  });
 }
 
 function activity(patch: Partial<ActivityItem>): ActivityItem {
@@ -390,4 +521,63 @@ function activity(patch: Partial<ActivityItem>): ActivityItem {
     occurredAt: "2026-06-30T00:00:00.000Z",
     ...patch
   };
+}
+
+
+describe("visual rule test and ordering compatibility", () => {
+  it("uses username or actorUsername and kinds, ignoring enabled only for the condition test", () => {
+    const saved = rule({ usernames: ["Alice"], kinds: ["reply"], enabled: false, patterns: [] });
+    const item = activity({ username: "bob", actorUsername: "alice", kind: "reply" });
+    expect(evaluateDredgeRuleConditions(saved, item, { trace: true })).toMatchObject({ matches: true, userMatches: true, kindMatches: true, expressionResult: true });
+    expect(dredgeRuleMatches(saved, item)).toBe(false);
+    expect(evaluateDredgeRuleConditions(saved, { ...item, kind: "topic" }, { trace: true })).toMatchObject({ matches: false, kindMatches: false, expressionResult: null, trace: null });
+    expect(evaluateDredgeRuleConditions(saved, { ...item, actorUsername: "charlie" })).toMatchObject({ matches: false, userMatches: false });
+  });
+
+  it("short-circuits matching cases in trace mode and marks later cases as skipped", () => {
+    const first = rule({ id: "first", kinds: ["reply"], patterns: [] }).cases[0];
+    const badRegex = parseDredgeExpression('match(text(), "[")');
+    const secondExpression = badRegex.ok ? badRegex.expression : { type: "any" as const, children: [{ type: "call" as const, name: "match" as const, args: [
+      { type: "call" as const, name: "text" as const, args: [] },
+      { type: "literal" as const, value: "[" }
+    ] }] };
+    const conditions = {
+      usernames: "all" as const,
+      cases: [
+        { ...first, id: "first", expression: null },
+        { ...first, id: "second", expression: secondExpression }
+      ]
+    };
+    const item = activity({ kind: "reply", excerpt: "anything" });
+
+    expect(evaluateDredgeRuleConditions(conditions, item)).toMatchObject({ matches: true, matchingCaseIds: ["first"], caseResults: [] });
+    expect(evaluateDredgeRuleConditions(conditions, item, { trace: true })).toMatchObject({
+      matches: true,
+      matchingCaseIds: ["first"],
+      caseResults: [
+        { caseId: "first", skipped: false, expressionResult: true, matches: true },
+        { caseId: "second", skipped: true, expressionResult: null, trace: null, matches: false }
+      ]
+    });
+  });
+
+  it("saves reordered conditions without resetting the start or changing history references", () => {
+    const parse = (source: string) => { const result = parseDredgeExpression(source); if (!result.ok) throw new Error("parse"); return result.expression; };
+    const saved = withCaseExpression(rule({ patterns: [] }), parse('topic() == 1 && (true || false)\nkind() === "reply"'));
+    const state = withRules([saved], "2026-06-29T00:00:00.000Z");
+    const reordered = parse('kind() === "reply"\n(false || true) && topic() == 1');
+    const next = upsertDredgeRule(state, { ...saved, cases: withCaseExpression(saved, reordered).cases });
+    expect(next.laoFindsStartedAt).toBe(state.laoFindsStartedAt);
+    expect(next.laoFindsItems).toBe(state.laoFindsItems);
+    expect(next.dredgeRules[0].cases.map((ruleCase) => ruleCase.expression)).toEqual(withCaseExpression(saved, reordered).cases.map((ruleCase) => ruleCase.expression));
+    expect(upsertDredgeRule(state, { ...saved, cases: withCaseExpression(saved, parse('topic() === 1 && (true || false)\nkind() === "reply"')).cases }).laoFindsStartedAt).not.toBe(state.laoFindsStartedAt);
+  });
+});
+
+function caseKinds(rule: DredgeRule): string[] {
+  return rule.cases.map((ruleCase) => ruleCase.kind);
+}
+
+function withCaseExpression(rule: DredgeRule, expression: DredgeRule["cases"][number]["expression"]): DredgeRule {
+  return { ...rule, cases: rule.cases.map((ruleCase) => ({ ...ruleCase, expression })) };
 }

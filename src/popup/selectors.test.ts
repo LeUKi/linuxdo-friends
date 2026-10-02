@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { defaultAppState } from "../domain/defaultState";
 import { ALL_ACTIVITY_KINDS, addFriendFromProfile, updateFriend, upsertFollowedUser } from "../domain/friends";
+import { normalizeDredgeRule } from "../domain/laoFinds";
 import {
   deriveFeedItems,
   deriveFeedRenderEntries,
+  deriveFeedView,
   deriveFeedUserOptions,
   deriveFollowedCandidates,
   deriveFriendList,
   deriveActivityFreshness,
   deriveActivityRequestCounts,
   deriveActivityRefreshScope,
+  deriveLaoFindsItems,
   filterFriendCandidates,
   identityForActivityItem,
   mergeFriendCandidates,
@@ -275,6 +278,54 @@ describe("popup selectors", () => {
     expect(deriveFeedItems(state, { kind: "all", username: "neil" })).toHaveLength(3);
   });
 
+  it("derives the full feed view once with sorted entries, identities, counts, waterline, and all activity kinds", () => {
+    const withNeil = addFriendFromProfile(defaultAppState, {
+      username: "Neil",
+      name: "Neil Profile",
+      avatarUrl: "https://linux.do/neil.png",
+      refreshedAt: "2026-06-28T00:00:00.000Z"
+    });
+    const state = {
+      ...withNeil,
+      activityFeedWaterlineAt: "2026-06-28T00:02:00.000Z",
+      activity: {
+        neil: {
+          username: "neil",
+          refreshedAt: "2026-06-28T00:05:00.000Z",
+          items: [
+            { id: "like:5", username: "neil", actorUsername: "neil", kind: "like" as const, title: "like", occurredAt: "2026-06-28T00:05:00.000Z" },
+            { id: "topic:4", username: "neil", actorUsername: "neil", kind: "topic" as const, title: "topic", occurredAt: "2026-06-28T00:04:00.000Z" },
+            { id: "reply:3", username: "neil", actorUsername: "neil", kind: "reply" as const, title: "reply", occurredAt: "2026-06-28T00:03:00.000Z" },
+            { id: "boost:2", username: "neil", actorUsername: "neil", kind: "boost" as const, title: "boost", occurredAt: "2026-06-28T00:01:00.000Z" },
+            { id: "reaction:1", username: "neil", actorUsername: "neil", kind: "reaction" as const, title: "reaction", occurredAt: "2026-06-28T00:00:00.000Z" }
+          ]
+        }
+      }
+    };
+
+    const view = deriveFeedView(state, { kind: "all", username: "neil" });
+
+    expect(view.count).toBe(5);
+    expect(view.items.map((item) => item.kind)).toEqual(["like", "topic", "reply", "boost", "reaction"]);
+    expect(view.entries.map((entry) => (entry.type === "activity" ? entry.item.id : "waterline"))).toEqual([
+      "like:5",
+      "topic:4",
+      "reply:3",
+      "waterline",
+      "boost:2",
+      "reaction:1"
+    ]);
+    expect(view.entries.filter((entry) => entry.type === "activity").map((entry) => entry.identity)).toEqual([
+      { username: "neil", primary: "Neil Profile", secondary: "@neil", avatarUrl: "https://linux.do/neil.png" },
+      { username: "neil", primary: "Neil Profile", secondary: "@neil", avatarUrl: "https://linux.do/neil.png" },
+      { username: "neil", primary: "Neil Profile", secondary: "@neil", avatarUrl: "https://linux.do/neil.png" },
+      { username: "neil", primary: "Neil Profile", secondary: "@neil", avatarUrl: "https://linux.do/neil.png" },
+      { username: "neil", primary: "Neil Profile", secondary: "@neil", avatarUrl: "https://linux.do/neil.png" }
+    ]);
+    expect(deriveFeedItems(state, { kind: "all", username: "neil" }).map((item) => item.id)).toEqual(view.items.map((item) => item.id));
+    expect(deriveFeedRenderEntries(state, { kind: "all", username: "neil" })).toEqual(view.entries);
+  });
+
   it("hides cached feed items disallowed by the watched friend's scope", () => {
     const state = {
       ...updateFriend(addFriendFromProfile(defaultAppState, { username: "Neil", refreshedAt: "2026-06-28T00:00:00.000Z" }), "neil", {
@@ -431,5 +482,47 @@ describe("popup selectors", () => {
     };
 
     expect(deriveFeedItems(state)).toEqual([]);
+  });
+
+  it("derives LaoFinds matched rules with duplicate ids in item order and skips missing rules", () => {
+    const ruleA = normalizeDredgeRule({
+      schemaVersion: 2,
+      id: "rule-a",
+      name: "Rule A",
+      enabled: true,
+      mode: "allow",
+      usernames: "all",
+      kinds: ["topic"],
+      patterns: [],
+      createdAt: "2026-06-30T00:00:00.000Z",
+      updatedAt: "2026-06-30T00:00:00.000Z"
+    });
+    const ruleB = normalizeDredgeRule({
+      schemaVersion: 2,
+      id: "rule-b",
+      name: "Rule B",
+      enabled: true,
+      mode: "allow",
+      usernames: "all",
+      kinds: ["topic"],
+      patterns: [],
+      createdAt: "2026-06-30T00:00:00.000Z",
+      updatedAt: "2026-06-30T00:00:00.000Z"
+    });
+    const state = {
+      ...addFriendFromProfile(defaultAppState, { username: "Neil", refreshedAt: "2026-06-28T00:00:00.000Z" }),
+      dredgeRules: [ruleA, ruleB],
+      laoFindsItems: {
+        hit: {
+          id: "hit",
+          activityId: "topic:1",
+          activity: { id: "topic:1", username: "neil", actorUsername: "neil", kind: "topic" as const, title: "topic" },
+          collectedAt: "2026-06-30T00:00:00.000Z",
+          matchedRuleIds: ["rule-b", "missing", "rule-a", "rule-b"]
+        }
+      }
+    };
+
+    expect(deriveLaoFindsItems(state)[0].matchedRules.map((rule) => rule.id)).toEqual(["rule-b", "rule-a", "rule-b"]);
   });
 });

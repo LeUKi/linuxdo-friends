@@ -14,6 +14,10 @@ export function markContentScriptContext(): void {
   contentScriptContext = true;
 }
 
+export function isContentScriptContext(): boolean {
+  return contentScriptContext;
+}
+
 export function getSessionStorageArea(): SessionStorageAreaLike | null {
   if (contentScriptContext) return createContentScriptSessionStorage();
   return chrome.storage?.session ?? null;

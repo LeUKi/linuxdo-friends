@@ -1,16 +1,70 @@
+import { validateDredgeExpression } from "../domain/dredgeExpression";
 import { isValidFriendNoteInput } from "../domain/friendNote";
 import { isValidRefreshIntervalMinutes, isValidTimedActivityRefreshIntervalMinutes } from "../shared/settingsLimits";
-import type { BackgroundCommand } from "../shared/types";
+import { normalizeEmojiImageDownloadUrl } from "../domain/emojiImages";
+import type { BackgroundCommand, ContentScriptEmojiImageCommand } from "../shared/types";
+
+export function normalizeEmojiImagePageUrl(value: string): string {
+  const normalized = normalizeEmojiImageDownloadUrl(value);
+  const url = new URL(normalized);
+  if (url.hostname !== "linux.do" || /%2f|%5c/i.test(url.pathname) ||
+    !(url.pathname.startsWith("/images/emoji/") || url.pathname.startsWith("/uploads/"))) {
+    throw new Error("页面内只能请求 linux.do 的 /images/emoji/ 或 /uploads/ 表情图片。");
+  }
+  return normalized;
+}
+
+export function isContentScriptEmojiImageCommand(value: unknown): value is ContentScriptEmojiImageCommand {
+  if (!isRecord(value) || typeof value.requestId !== "string" || !value.requestId.trim() || value.requestId.length > 128) return false;
+  if (value.type === "linuxdoFriends.cancelEmojiImage") return true;
+  if (value.type !== "linuxdoFriends.extractEmojiImage" || typeof value.url !== "string") return false;
+  try { normalizeEmojiImagePageUrl(value.url); return true; } catch { return false; }
+}
 
 export function isBackgroundCommand(value: unknown): value is BackgroundCommand {
   if (typeof value !== "object" || value == null) return false;
   const command = value as Record<string, unknown>;
   switch (command.type) {
+    case "stopActivityRefresh":
+      return (command.runId === undefined || isNonEmptyString(command.runId)) &&
+        (command.taskId === undefined || isNonEmptyString(command.taskId)) &&
+        (isNonEmptyString(command.runId) || isNonEmptyString(command.taskId));
+    case "setDredgeRuleEnabled":
+      return isNonEmptyString(command.id) && typeof command.enabled === "boolean";
+    case "beginDredgeRun":
+      return isNonEmptyString(command.surfaceId) && isSiteDataTaskTrigger(command.trigger);
+    case "finishDredgeRun":
+      return isNonEmptyString(command.runId) && ["success", "failure", "busy", "cancel"].includes(String(command.outcome)) &&
+        (command.message === undefined || typeof command.message === "string") &&
+        (command.reason === undefined || ["challenge", "blocked", "rate_limited", "unavailable", "network_error", "timeout"].includes(String(command.reason)));
+    case "timedActivitySession":
+      if (command.operation === "read") return true;
+      if (["register", "unregister", "claim"].includes(String(command.operation))) return isNonEmptyString(command.surfaceId);
+      return command.operation === "patch" && isRecord(command.patch) &&
+        Object.keys(command.patch).every((key) => key === "pendingDue" || key === "nextDueAt") &&
+        (command.patch.pendingDue === undefined || typeof command.patch.pendingDue === "boolean") &&
+        (command.patch.nextDueAt === undefined || isValidTimestampString(command.patch.nextDueAt));
+    case "getCachedEmojiImage":
+      if (typeof command.name !== "string" || !command.name.trim() || command.name.length > 256 || /[\u0000-\u001f\u007f]/.test(command.name)) return false;
+      if (command.url === undefined) return true;
+      if (typeof command.url !== "string" || command.url.length > 8192) return false;
+      try { normalizeEmojiImageDownloadUrl(command.url); return true; } catch { return false; }
+    case "prioritizeEmojiImages":
+      return Array.isArray(command.urls) && command.urls.length <= 200 && command.urls.every((url) => {
+        if (typeof url !== "string") return false;
+        try { normalizeEmojiImageDownloadUrl(url); return true; } catch { return false; }
+      });
     case "getState":
     case "identifyCurrentAccount":
     case "syncFollowedUsers":
     case "getSiteDataProgress":
     case "getPageScriptStatus":
+    case "getEmojiCatalog":
+    case "getEmojiImageProgress":
+    case "startEmojiImageCache":
+    case "retryEmojiImageCache":
+    case "pauseEmojiImageCache":
+    case "clearEmojiImageCache":
     case "getUpdateCheck":
     case "getCloudArchiveLocalState":
     case "getCloudConfigStatus":
@@ -41,6 +95,7 @@ export function isBackgroundCommand(value: unknown): value is BackgroundCommand 
       return typeof command.url === "string" && isLinuxDoActivityUrl(command.url);
     case "importConfig":
       return isNonEmptyString(command.json);
+    case "refreshEmojiCatalog":
     case "checkForUpdates":
       return command.force === undefined || typeof command.force === "boolean";
     case "repairLinuxDoPageScript":
@@ -69,7 +124,7 @@ export function isBackgroundCommand(value: unknown): value is BackgroundCommand 
     case "resetLaoFindsStartedAt":
       return true;
     case "completeRuleDerivedLaoFindsDredge":
-      return isValidTimestampString(command.startedAt) && isActivityRefreshScopeList(command.scopes) && isSiteDataTaskTrigger(command.trigger);
+      return (command.runId === undefined || isNonEmptyString(command.runId)) && isValidTimestampString(command.startedAt) && isActivityRefreshScopeList(command.scopes) && isSiteDataTaskTrigger(command.trigger);
     case "markLaoFindsItemRead":
       return isNonEmptyString(command.id) && typeof command.read === "boolean";
     case "archiveLaoFindsItem":
@@ -96,17 +151,35 @@ function isDredgeRulePatch(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (
     isOptionalString(value.id) &&
-    (value.schemaVersion === undefined || value.schemaVersion === 2) &&
+    (value.schemaVersion === undefined || value.schemaVersion === 2 || value.schemaVersion === 3 || value.schemaVersion === 4) &&
     isOptionalString(value.name) &&
     (value.enabled === undefined || typeof value.enabled === "boolean") &&
     (value.mode === undefined || value.mode === "allow" || value.mode === "block") &&
-    (value.usernames === undefined || value.usernames === "all" || isUsernameList(value.usernames)) &&
+    isDredgeRuleUsernamesPatch(value) &&
     (value.kinds === undefined || isActivityRefreshKindList(value.kinds)) &&
     value.keywords === undefined &&
-    (value.patterns === undefined || isStringList(value.patterns)) &&
+    (value.cases === undefined || (value.schemaVersion !== 2 && value.patterns === undefined && value.expression === undefined && isDredgeRuleCaseList(value.cases))) &&
+    (value.patterns === undefined || (value.schemaVersion !== 3 && value.schemaVersion !== 4 && value.expression === undefined && value.cases === undefined && isStringList(value.patterns))) &&
+    (value.expression === undefined || (value.schemaVersion !== 2 && value.schemaVersion !== 4 && value.cases === undefined && validateDredgeExpression(value.expression).length === 0)) &&
     isOptionalString(value.createdAt) &&
     isOptionalString(value.updatedAt)
   );
+}
+
+function isDredgeRuleCaseList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every((item) =>
+    isRecord(item) &&
+    isOptionalString(item.id) &&
+    isActivityRefreshKind(item.kind) &&
+    validateDredgeExpression(item.expression).length === 0
+  );
+}
+
+function isDredgeRuleUsernamesPatch(value: Record<string, unknown>): boolean {
+  if (value.usernames === undefined || value.usernames === "all") return true;
+  const usernames = value.usernames;
+  if (!isUsernameList(usernames)) return false;
+  return value.schemaVersion !== 4 && value.cases === undefined ? true : (usernames as string[]).length > 0;
 }
 
 function isActivityRefreshCommand(command: Record<string, unknown>): boolean {
@@ -211,7 +284,11 @@ function isActivityKindFilter(value: unknown): boolean {
 }
 
 function isActivityRefreshKindList(value: unknown): boolean {
-  return Array.isArray(value) && value.every((item) => item === "topic" || item === "reply" || item === "boost" || item === "reaction" || item === "like");
+  return Array.isArray(value) && value.every(isActivityRefreshKind);
+}
+
+function isActivityRefreshKind(value: unknown): boolean {
+  return value === "topic" || value === "reply" || value === "boost" || value === "reaction" || value === "like";
 }
 
 function isStringList(value: unknown): boolean {

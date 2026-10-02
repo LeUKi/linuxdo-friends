@@ -20,12 +20,16 @@
   max-height: calc(100dvh - 24px);
   min-height: 0;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
   padding: 12px;
   box-shadow: 0 14px 36px var(--shadow);
+}
+
+.modal-overlay-host {
+  border-radius: inherit;
 }
 
 .modal-head {
@@ -144,6 +148,7 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
   pointer-events: none;
+  overflow: visible;
   white-space: normal;
 }
 

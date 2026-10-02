@@ -1,0 +1,35 @@
+.emoji-local-image.emoji-inline,
+.emoji-local-image.emoji-reaction {
+  min-width: 1.25em;
+  min-height: 1.25em;
+  vertical-align: -0.2em;
+  line-height: 1;
+}
+
+.emoji-local-image.emoji-inline img {
+  width: 1.25em;
+  height: 1.25em;
+}
+
+.emoji-local-image.emoji-reaction img {
+  width: 24px;
+  height: 24px;
+}
+
+.emoji-inline .emoji-local-placeholder,
+.emoji-reaction .emoji-local-placeholder {
+  min-height: 1.25em;
+  padding: 0 2px;
+  font-size: 0.9em;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.emoji-named {
+  display: inline;
+}
+
+.emoji-name-label {
+  margin-left: 0.25em;
+}

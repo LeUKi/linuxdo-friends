@@ -1,26 +1,46 @@
+import { OverlayProvider } from "../app/FloatingLayer";
 import React from "react";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+import { Provider, createStore } from "jotai";
+import { EditorView } from "@codemirror/view";
+import { parseDredgeExpression } from "../domain/dredgeExpression";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addFriendFromKnownUser, addFriendFromProfile, removeFriend, updateFriend } from "../domain/friends";
-import { removeDredgeRule, upsertDredgeRule } from "../domain/laoFinds";
+import { normalizeDredgeRule, removeDredgeRule, upsertDredgeRule } from "../domain/laoFinds";
 import { defaultAppState } from "../domain/defaultState";
 import { recordRequestAttempts } from "../domain/requestStats";
 import { DATA_CONSENT_PERMISSIONS, DATA_CONSENT_REQUIRED_MESSAGE } from "../shared/dataConsent";
 import type { AppState, CloudArchiveLocalStateResult, DredgeRule } from "../shared/types";
 import { resetAppStateObserverForTest, resetRuntimeObserversForTest } from "../state/atoms";
+import { resetTimedActivityRefreshSessionObserverForTest } from "../state/timedActivityRefreshAtoms";
+import { TIMED_ACTIVITY_SESSION_STORAGE_KEY } from "../storage/timedActivityRefreshSessionStorage";
 import { APP_STATE_STORAGE_KEY } from "../storage/storage";
 import { SITE_DATA_PROGRESS_STORAGE_KEY } from "../storage/siteDataProgressStorage";
 import { createMockStorage } from "../test/mockStorage";
 import { OptionsApp } from "./main";
+
+const mountedOptions = new Map<Root, HTMLElement>();
 
 describe("OptionsApp update diagnostics", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
     resetAppStateObserverForTest();
     resetRuntimeObserversForTest();
+    resetTimedActivityRefreshSessionObserverForTest();
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     window.history.pushState(null, "", "/");
+  });
+
+  afterEach(async () => {
+    // Release subscriptions while the originating browser APIs still exist.
+    await act(async () => {
+      for (const [root, host] of mountedOptions) {
+        root.unmount();
+        host.remove();
+      }
+      mountedOptions.clear();
+    });
   });
 
   it("shows the installed version and highlights a newer latest release", async () => {
@@ -204,6 +224,7 @@ describe("OptionsApp update diagnostics", () => {
     expect(container.textContent).toContain("动态跳转");
     const activityLinkCard = headingByText(container, "动态跳转").closest<HTMLElement>(".settings-card");
     expect(activityLinkCard?.querySelector(".settings-card-actions .segmented-control")?.textContent).toContain("页内跳转");
+    expect(activityLinkCard?.nextElementSibling).toBe(headingByText(container, "表情资源").closest(".settings-card"));
   });
 
   it("canonicalizes unknown hashes back to the basic section", async () => {
@@ -287,7 +308,10 @@ describe("OptionsApp update diagnostics", () => {
       expect(hourlyBars[3].querySelector(".request-stats-bar-label")?.textContent).toBe("03");
       expect(hourlyBars[9].querySelector(".request-stats-bar-label")?.textContent).toBe("09");
       expect(hourlyBars[23].querySelector(".request-stats-bar-label")?.textContent).toBe("23");
-      expect(hourlyBars[9].querySelector(".request-stats-bar-tooltip")?.textContent).toBe("09:00：2");
+      await act(async () => hourlyBars[9].dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+      expect(container.querySelector(".request-stats-bar-tooltip")?.textContent).toBe("09:00：2");
+      expect(hourlyBars[9].contains(container.querySelector(".request-stats-bar-tooltip"))).toBe(false);
+      await act(async () => hourlyBars[9].dispatchEvent(new MouseEvent("mouseout", { bubbles: true })));
       expect(hourlyBars[9].getAttribute("tabindex")).toBe("0");
 
       await act(async () => {
@@ -303,7 +327,8 @@ describe("OptionsApp update diagnostics", () => {
       expect(hourlyBars[23].getAttribute("aria-label")).toBe("23:00：0");
       expect(hourlyBars[17].querySelector(".request-stats-bar-label")?.textContent).toBe("");
       expect(hourlyBars[18].querySelector(".request-stats-bar-label")?.textContent).toBe("18");
-      expect(hourlyBars[18].querySelector(".request-stats-bar-tooltip")?.textContent).toBe("18:00：3");
+      await act(async () => (hourlyBars[18] as HTMLElement).focus());
+      expect(container.querySelector(".request-stats-bar-tooltip")?.textContent).toBe("18:00：3");
 
       const dailyBars = Array.from(container.querySelectorAll(".request-stats-chart-daily .request-stats-bar-item"));
       expect(dailyBars).toHaveLength(7);
@@ -612,6 +637,8 @@ describe("OptionsApp update diagnostics", () => {
 
     expect(container.textContent).toContain("本地账号探测");
     expect(container.textContent).toContain("动态跳转");
+    expect(container.textContent).toContain("表情资源");
+    expect(container.querySelector('[aria-label="表情图片缓存进度"]')).not.toBeNull();
     expect(container.textContent).not.toContain("后台刷新");
     await act(async () => {
       getButton(container, "佬料打捞").click();
@@ -630,6 +657,12 @@ describe("OptionsApp update diagnostics", () => {
     expect(container.textContent).not.toContain("webhook");
     expect(container.textContent).not.toContain("规则匹配");
     expect(container.textContent).not.toContain("本版本只保留入口");
+    expect(queryHeadingByText(container, "表情资源")).toBeNull();
+    await act(async () => {
+      getButton(container, "基础").click();
+    });
+    expect(headingByText(container, "表情资源")).toBeTruthy();
+    expect(container.querySelector('[aria-label="表情图片缓存进度"]')).not.toBeNull();
   });
 
   it("keeps notification settings grouped by channel cards", async () => {
@@ -777,9 +810,10 @@ describe("OptionsApp update diagnostics", () => {
     });
     const { container } = await renderOptionsApp("#notifications");
     const telegramCard = getTelegramCard(container);
+    const configButton = getButton(telegramCard, "配置");
 
     await act(async () => {
-      getButton(telegramCard, "配置").click();
+      configButton.click();
       await Promise.resolve();
     });
     const { tokenInput, chatInput } = getTelegramInputs(container);
@@ -816,9 +850,10 @@ describe("OptionsApp update diagnostics", () => {
     const chromeMock = setupChrome();
     const { container } = await renderOptionsApp("#notifications");
     const telegramCard = getTelegramCard(container);
+    const configButton = getButton(telegramCard, "配置");
 
     await act(async () => {
-      getButton(telegramCard, "配置").click();
+      configButton.click();
       await Promise.resolve();
     });
     const { tokenInput, chatInput } = getTelegramInputs(container);
@@ -909,12 +944,28 @@ describe("OptionsApp update diagnostics", () => {
     setupChrome();
     const { container } = await renderOptionsApp("#notifications");
     const telegramCard = getTelegramCard(container);
+    const configButton = getButton(telegramCard, "配置");
 
     await act(async () => {
-      getButton(telegramCard, "配置").click();
+      configButton.click();
       await Promise.resolve();
     });
     let inputs = getTelegramInputs(container);
+    expect(document.activeElement).toBe(inputs.tokenInput);
+    const closeDialogButton = getTelegramDialog(container)!.querySelector<HTMLButtonElement>("button[aria-label='关闭 Telegram 配置']")!;
+    const lastDialogButton = getButton(getTelegramDialog(container)!, "取消");
+    await act(async () => {
+      closeDialogButton.focus();
+      closeDialogButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(lastDialogButton);
+    await act(async () => {
+      lastDialogButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(closeDialogButton);
+
     await act(async () => {
       setInputValue(inputs.tokenInput, "cancel-token");
       inputs.tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -955,9 +1006,43 @@ describe("OptionsApp update diagnostics", () => {
       inputs.tokenInput.dispatchEvent(new Event("input", { bubbles: true }));
       setInputValue(inputs.chatInput, "333");
       inputs.chatInput.dispatchEvent(new Event("input", { bubbles: true }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await Promise.resolve();
     });
+    const preventedEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    preventedEscape.preventDefault();
+    await act(async () => {
+      document.dispatchEvent(preventedEscape);
+      await Promise.resolve();
+    });
+    const composingEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+    Object.defineProperty(composingEscape, "isComposing", { value: true });
+    await act(async () => {
+      document.dispatchEvent(composingEscape);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }));
+      await Promise.resolve();
+    });
+    const topDialog = document.createElement("section");
+    topDialog.setAttribute("role", "dialog");
+    topDialog.setAttribute("aria-modal", "true");
+    container.append(topDialog);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    topDialog.remove();
+    inputs = getTelegramInputs(container);
+    expect(getTelegramDialog(container)).not.toBeNull();
+    expect(inputs.tokenInput.value).toBe("escape-token");
+    expect(inputs.chatInput.value).toBe("333");
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(configButton);
     await act(async () => {
       getButton(telegramCard, "配置").click();
       await Promise.resolve();
@@ -1318,7 +1403,7 @@ describe("OptionsApp update diagnostics", () => {
           mode: "allow",
           usernames: "all",
           kinds: ["topic"],
-          patterns: []
+          expression: null
         })
       ]
     };
@@ -1328,12 +1413,12 @@ describe("OptionsApp update diagnostics", () => {
     expect(container.textContent).toContain("自动捞料");
     expect(container.textContent).toContain("打捞请求范围");
     expect(container.textContent).toContain("打捞间隔");
-    expect(container.textContent).toContain("5 到 720 分钟。");
+    expect(container.textContent).toContain("10 秒至 720 分钟，每轮完成后开始计时。");
     expect(container.textContent).toContain("需保持插件界面前台显示。");
     expect(container.textContent).toContain("打捞起点");
     expect(container.textContent).toContain("打捞规则");
     expect(container.textContent).toContain("允许");
-    expect(container.textContent).toContain("全部内容");
+    expect(container.textContent).toContain("全部");
     expect(headingByText(container, "自动捞料").closest(".settings-card")).not.toBe(headingByText(container, "打捞设置").closest(".settings-card"));
     expect(headingByText(container, "打捞设置").closest(".settings-card")).not.toBe(headingByText(container, "打捞规则").closest(".settings-card"));
     expect(headingByText(container, "打捞规则").tagName).toBe("H2");
@@ -1380,14 +1465,9 @@ describe("OptionsApp update diagnostics", () => {
     expect(container.querySelector(".dredge-rule-list textarea")).toBeFalsy();
     const createNameInput = Array.from(getRuleDialog(container).querySelectorAll<HTMLInputElement>("input")).find((input) => input.placeholder === "打捞规则ABC");
     expect(createNameInput?.value).toBe("");
-    const createTextarea = getRegexTextarea(container);
-    expect(createTextarea.placeholder).toContain("留空：匹配所选用户和类型下的全部内容");
-    expect(createTextarea.placeholder).toContain("一行一条，按正则匹配标题、摘要、用户名等文本");
-    await act(async () => {
-      setTextareaValue(createTextarea, "AI\nLLM");
-      createTextarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
+    expect(getButton(container, "保存").disabled).toBe(true);
+    await openExpressionCode(container);
+    await setExpressionCode(container, 'contain(text(), "AI")\ncontain(text(), "LLM")');
     expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
     await act(async () => {
       getButton(container, "保存").click();
@@ -1395,7 +1475,7 @@ describe("OptionsApp update diagnostics", () => {
     });
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({
       type: "upsertDredgeRule",
-      rule: expect.objectContaining({ schemaVersion: 2, name: "打捞规则ABC", mode: "allow", usernames: "all", patterns: ["AI", "LLM"] })
+      rule: expect.objectContaining({ schemaVersion: 4, name: "打捞规则ABC", mode: "allow", usernames: "all", cases: [expect.objectContaining({ kind: "reply", expression: expression('contain(text(), "AI")\ncontain(text(), "LLM")') })] })
     });
     ruleNameRandom.mockRestore();
     expect(container.querySelector("[role='dialog']")).toBeFalsy();
@@ -1405,38 +1485,27 @@ describe("OptionsApp update diagnostics", () => {
       getButton(container, "编辑").click();
     });
     expect(getRuleDialog(container).textContent).toContain("编辑打捞规则");
-    expect(getRegexTextarea(container).value).toBe("");
+    await openExpressionCode(container);
+    expect(getExpressionCode(container).state.doc.toString()).toBe("");
     await act(async () => {
       getButton(container, "屏蔽").click();
       await Promise.resolve();
     });
-    await act(async () => {
-      const editTextarea = getRegexTextarea(container);
-      setTextareaValue(editTextarea, "[");
-      editTextarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      getButton(container, "保存").click();
-      await Promise.resolve();
-    });
-    expect(container.textContent).toContain("正则表达式无效");
+    await setExpressionCode(container, 'match(text(), "[")');
+    expect(getButton(container, "保存").disabled).toBe(true);
+    expect(getButton(container, "可视化").disabled).toBe(true);
+    expect(container.textContent).toContain("正则");
     expect(getRuleDialog(container)).toBeTruthy();
     expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
 
-    await act(async () => {
-      const editTextarea = getRegexTextarea(container);
-      setTextareaValue(editTextarea, "LLM");
-      editTextarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
+    await setExpressionCode(container, 'match(allText(), "LLM")');
     await act(async () => {
       getButton(container, "保存").click();
       await Promise.resolve();
     });
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({
       type: "upsertDredgeRule",
-      rule: expect.objectContaining({ id: "rule-ai", schemaVersion: 2, mode: "block", patterns: ["LLM"] })
+      rule: expect.objectContaining({ id: "rule-ai", schemaVersion: 4, mode: "block", cases: expect.arrayContaining([expect.objectContaining({ expression: expression('match(allText(), "LLM")') })]) })
     });
 
     chromeMock.sendMessage.mockClear();
@@ -1444,7 +1513,7 @@ describe("OptionsApp update diagnostics", () => {
       getButton(container, "编辑").click();
     });
     expect(getButton(container, "删除").disabled).toBe(true);
-    expect(getRuleDialog(container).textContent).not.toContain("删除");
+    expect(getRuleDialog(container).querySelector(".dredge-rule-draft-actions")?.textContent).not.toContain("删除");
     const nameInput = Array.from(container.querySelectorAll<HTMLInputElement>(".dredge-rule-field input")).find((input) => input.value === "AI");
     await act(async () => {
       setInputValue(nameInput!, "AI 规则");
@@ -1460,61 +1529,52 @@ describe("OptionsApp update diagnostics", () => {
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "removeDredgeRule", id: "rule-ai" });
   });
 
-  it("keeps Lao Finds rule type all and keyword visibility semantics aligned", async () => {
-    const chromeMock = setupChrome({
-      state: {
-        ...addFriendFromProfile(defaultAppState, {
-          username: "Neo",
-          name: "Neo",
-          refreshedAt: "2026-06-28T00:00:00.000Z"
-        }),
-        dredgeRules: [currentRule({ id: "old-reaction", name: "旧回应规则", kinds: ["reaction"], patterns: ["legacy-keyword"] })]
-      }
-    });
+  it("prevents saving an unfinished numeric visual operand", async () => {
+    const chromeMock = setupChrome();
     const { container } = await renderOptionsApp("#lao-finds");
-
-    expect(container.textContent).toContain("旧回应规则");
-    expect(container.textContent).toContain("回应");
-    expect(container.textContent).toContain("全部内容");
-    expect(container.textContent).not.toContain("legacy-keyword");
-
+    await act(async () => { getButton(container, "新建").click(); });
+    await chooseNewCase(container, "回复");
+    await openEditorMenu(container, "添加条件", "帖子 ID");
+    const field = getRuleDialog(container).querySelector<HTMLSelectElement>('.expression-condition select[aria-label$="字段"]')!;
     await act(async () => {
-      getButton(container, "新建").click();
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(field, "topic");
+      field.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(getRuleTypeButtons(container).map((button) => button.textContent)).toEqual(["全部", "话题", "回复", "Boost", "回应", "点赞"]);
-    expect(getRuleTypeButton(container, "全部").classList.contains("active")).toBe(true);
-
-    const textarea = getRegexTextarea(container);
+    const numberInput = getRuleDialog(container).querySelector<HTMLInputElement>('.expression-condition input[aria-label$="值"]')!;
     await act(async () => {
-      setTextareaValue(textarea, "AI");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
+      setInputValue(numberInput, "");
+      numberInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await clickRuleTypeButton(container, "话题");
-    await clickRuleTypeButton(container, "回复");
-    await clickRuleTypeButton(container, "Boost");
-    expect(queryRegexTextarea(container)).toBeNull();
-
+    expect(numberInput.value).toBe("");
+    expect(getButton(container, "保存").disabled).toBe(true);
+    expect(getButton(container, "代码").disabled).toBe(true);
+    await act(async () => { getButton(container, "屏蔽").click(); });
+    expect(getButton(container, "保存").disabled).toBe(true);
+    expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
     await act(async () => {
-      getRuleTypeButton(container, "全部").click();
-      await Promise.resolve();
+      setInputValue(numberInput, "456");
+      numberInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(getRuleTypeButton(container, "全部").classList.contains("active")).toBe(true);
-    expect(getRegexTextarea(container).value).toBe("AI");
+    expect(getButton(container, "保存").disabled).toBe(false);
+    await act(async () => { getButton(container, "保存").click(); });
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "upsertDredgeRule", rule: expect.objectContaining({ mode: "block", cases: [expect.objectContaining({ kind: "reply", expression: { type: "any", children: [{ type: "all", children: expression('topic() == 456')!.children }] } })] }) });
+  });
 
-    await clickRuleTypeButton(container, "话题");
-    await clickRuleTypeButton(container, "回复");
-    await clickRuleTypeButton(container, "Boost");
-    expect(queryRegexTextarea(container)).toBeNull();
-
-    await act(async () => {
-      getButton(container, "保存").click();
-      await Promise.resolve();
-    });
-    expect(chromeMock.sendMessage).toHaveBeenCalledWith({
-      type: "upsertDredgeRule",
-      rule: expect.objectContaining({ schemaVersion: 2, kinds: ["reaction", "like"], patterns: [] })
-    });
+  it("keeps expression restrictions separately within reaction and like cases", async () => {
+    const chromeMock = setupChrome({ state: defaultAppState });
+    const { container } = await renderOptionsApp("#lao-finds");
+    await act(async () => { getButton(container, "新建").click(); });
+    await chooseNewCase(container, "回应");
+    await openExpressionCode(container);
+    await setExpressionCode(container, 'topic() == 123456');
+    await act(async () => { getButton(getRuleDialog(container), "可视化").click(); });
+    await openEditorMenu(container, "回应条件组更多操作", "复制为点赞条件组");
+    expect(getRuleDialog(container).querySelectorAll('.dredge-case')).toHaveLength(2);
+    expect(getButton(container, '保存').disabled, getRuleDialog(container).textContent ?? '').toBe(false);
+    await act(async () => { getButton(container, "保存").click(); });
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "upsertDredgeRule", rule: expect.objectContaining({
+      schemaVersion: 4, cases: [expect.objectContaining({ kind: "reaction", expression: expression('topic() == 123456') }), expect.objectContaining({ kind: "like", expression: expression('topic() == 123456') })]
+    }) });
   });
 
   it("discards lao finds rule modal drafts from close and escape while keeping backdrop clicks inert", async () => {
@@ -1524,7 +1584,7 @@ describe("OptionsApp update diagnostics", () => {
         name: "Neo",
         refreshedAt: "2026-06-28T00:00:00.000Z"
       }),
-      dredgeRules: [currentRule({ id: "rule-ai", name: "AI", patterns: ["AI"] })]
+      dredgeRules: [currentRule({ id: "rule-ai", name: "AI", expression: expression('match(allText(), "AI")') })]
     };
     const chromeMock = setupChrome({ state });
     const { container } = await renderOptionsApp("#lao-finds");
@@ -1532,37 +1592,26 @@ describe("OptionsApp update diagnostics", () => {
     await act(async () => {
       getButton(container, "编辑").click();
     });
-    const closeTextarea = getRegexTextarea(container);
-    await act(async () => {
-      setTextareaValue(closeTextarea, "discarded-close");
-      closeTextarea.dispatchEvent(new Event("input", { bubbles: true }));
-      getCloseRuleDialogButton(container).click();
-      await Promise.resolve();
-    });
+    await openExpressionCode(container);
+    await setExpressionCode(container, "discarded-close");
+    await act(async () => { getCloseRuleDialogButton(container).click(); });
     expect(container.querySelector("[role='dialog']")).toBeFalsy();
     expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
 
     await act(async () => {
       getButton(container, "编辑").click();
     });
-    const backdropTextarea = getRegexTextarea(container);
+    await openExpressionCode(container);
+    await setExpressionCode(container, "discarded-backdrop");
     await act(async () => {
-      setTextareaValue(backdropTextarea, "discarded-backdrop");
-      backdropTextarea.dispatchEvent(new Event("input", { bubbles: true }));
       getRuleDialog(container).parentElement?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
     });
     expect(getRuleDialog(container)).toBeTruthy();
-    expect(getRegexTextarea(container).value).toBe("discarded-backdrop");
+    expect(getExpressionCode(container).state.doc.toString()).toBe("discarded-backdrop");
     expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
 
-    const escapeTextarea = getRegexTextarea(container);
-    await act(async () => {
-      setTextareaValue(escapeTextarea, "discarded-escape");
-      escapeTextarea.dispatchEvent(new Event("input", { bubbles: true }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      await Promise.resolve();
-    });
+    await setExpressionCode(container, "discarded-escape");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(container.querySelector("[role='dialog']")).toBeFalsy();
     expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
   });
@@ -1578,18 +1627,31 @@ describe("OptionsApp update diagnostics", () => {
           mode: "allow",
           usernames: "all",
           kinds: ["topic"],
-          patterns: []
+          expression: null
         })
       ]
     };
-    setupChrome({ state });
+    const chromeMock = setupChrome({ state });
     const { container } = await renderOptionsApp("#lao-finds");
 
-    expect(container.textContent).toContain("关闭自动捞料后可修改规则。");
+    expect(container.textContent).toContain("自动捞料空闲时可直接启停；修改条件请先关闭自动捞料。");
     expect(getButton(container, "新建").disabled).toBe(true);
-    expect(getButton(container, "编辑").disabled).toBe(true);
+    expect(getButton(container, "查看与测试").disabled).toBe(false);
     expect(getButton(container, "删除").disabled).toBe(true);
     expect(getButton(container, "重设为现在").disabled).toBe(true);
+    await act(async () => { getButton(container, "查看与测试").click(); });
+    expect(getButton(container, "保存").disabled).toBe(true);
+    await openEditorMenu(container, "添加条件");
+    expect([...getRuleDialog(container).querySelectorAll<HTMLButtonElement>(".expression-menu-items button")].every((button) => button.disabled)).toBe(true);
+    await act(async () => { getRuleDialog(container).querySelector<HTMLElement>(".dredge-rule-tester summary")!.click(); });
+    const testButton = getRuleDialog(container).querySelector<HTMLButtonElement>(".dredge-rule-test-actions button")!;
+    expect(testButton.disabled).toBe(false);
+    const sampleUser = getRuleDialog(container).querySelector<HTMLInputElement>('[aria-label="样例用户"]')!;
+    expect(sampleUser.disabled).toBe(false);
+    await openExpressionCode(container);
+    expect(getExpressionCode(container).state.readOnly).toBe(true);
+    await act(async () => { getButton(container, "保存").click(); });
+    expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "upsertDredgeRule" }));
   });
 
   it("locks lao finds rules while an activity refresh task is running", async () => {
@@ -1622,9 +1684,10 @@ describe("OptionsApp update diagnostics", () => {
       await Promise.resolve();
     });
 
-    expect(container.textContent).toContain("刷新动态运行中，完成后可修改规则。");
+    expect(container.textContent).toContain("整轮打捞运行中，完成后可启停规则。");
+    expect(getButton(container, "停止").disabled).toBe(false);
     expect(getButton(container, "新建").disabled).toBe(true);
-    expect(getButton(container, "编辑").disabled).toBe(true);
+    expect(getButton(container, "查看与测试").disabled).toBe(false);
     expect(getButton(container, "删除").disabled).toBe(true);
 
     await act(async () => {
@@ -1641,10 +1704,33 @@ describe("OptionsApp update diagnostics", () => {
     });
   });
 
+  it("toggles idle automatic rules and observes a whole-round lock across settings pages", async () => {
+    const state: AppState = { ...defaultAppState, settings: { ...defaultAppState.settings, timedActivityRefreshEnabled: true },
+      dredgeRules: [currentRule({ id: "quick", name: "快捷规则", enabled: true })] };
+    const chromeMock = setupChrome({ state });
+    const first = await renderOptionsApp("#lao-finds");
+    const second = await renderOptionsApp("#lao-finds");
+    const control = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(control(first.container).disabled).toBe(false);
+    await act(async () => control(first.container).click());
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "setDredgeRuleEnabled", id: "quick", enabled: false });
+    expect(control(first.container).getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      chromeMock.emitStorageChange({ [APP_STATE_STORAGE_KEY]: { newValue: { ...state, dredgeRules: [{ ...state.dredgeRules[0], enabled: false }] } } });
+      chromeMock.emitStorageChange({ [TIMED_ACTIVITY_SESSION_STORAGE_KEY]: { newValue: { activeRunId: "whole-round", updatedAt: new Date().toISOString() } } }, "session");
+    });
+    expect(control(second.container).getAttribute("aria-checked")).toBe("false");
+    expect(control(first.container).disabled).toBe(true);
+    expect(control(second.container).disabled).toBe(true);
+    await act(async () => chromeMock.emitStorageChange({ [TIMED_ACTIVITY_SESSION_STORAGE_KEY]: { newValue: { updatedAt: new Date().toISOString() } } }, "session"));
+    expect(control(first.container).disabled).toBe(false);
+    expect(control(second.container).disabled).toBe(false);
+  });
+
   it("disables an open lao finds rule modal when activity refresh starts", async () => {
     const state: AppState = {
       ...defaultAppState,
-      dredgeRules: [currentRule({ id: "rule-ai", name: "AI", patterns: ["AI"] })]
+      dredgeRules: [currentRule({ id: "rule-ai", name: "AI", expression: expression('match(allText(), "AI")') })]
     };
     const chromeMock = setupChrome({ state });
     const { container } = await renderOptionsApp("#lao-finds");
@@ -1730,7 +1816,7 @@ describe("OptionsApp update diagnostics", () => {
           mode: "allow",
           usernames: ["neo"],
           kinds: ["topic"],
-          patterns: ["LLM"]
+          expression: expression('match(allText(), "LLM")')
         })
       ]
     };
@@ -1784,12 +1870,12 @@ describe("OptionsApp update diagnostics", () => {
     expect(getButton(container, "已启用").getAttribute("aria-pressed")).toBe("true");
     expect(getButton(container, "全量").getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector<HTMLInputElement>(".timed-interval-input")?.value).toBe("60");
-    expect(container.textContent).toContain("关闭自动捞料后可修改规则。");
+    expect(container.textContent).toContain("自动捞料空闲时可直接启停；修改条件请先关闭自动捞料。");
     expect(container.textContent).toContain("AI");
-    expect(container.textContent).toContain("1 条匹配：LLM");
+    expect(container.textContent).toContain('全部文本匹配正则"LLM"');
     expect(container.textContent).toContain("@neo");
     expect(getButton(container, "新建").disabled).toBe(true);
-    expect(getButton(container, "编辑").disabled).toBe(true);
+    expect(getButton(container, "查看与测试").disabled).toBe(false);
   });
 
   it("configures timed refresh from the lao-finds section", async () => {
@@ -1808,14 +1894,15 @@ describe("OptionsApp update diagnostics", () => {
     });
     const intervalInput = container.querySelector<HTMLInputElement>(".timed-interval-input");
     expect(intervalInput?.value).toBe("20");
-    expect(intervalInput?.min).toBe("5");
+    expect(Number(intervalInput?.min)).toBeCloseTo(1 / 6);
     expect(intervalInput?.max).toBe("720");
-    expect(intervalInput?.step).toBe("5");
+    expect(intervalInput?.step).toBe("any");
     await act(async () => {
       setInputValue(intervalInput!, "5");
       intervalInput?.dispatchEvent(new Event("input", { bubbles: true }));
       await Promise.resolve();
     });
+    await act(async () => intervalInput?.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
 
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({
       type: "updateSettings",
@@ -1837,8 +1924,12 @@ async function renderOptionsApp(hash?: string) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  mountedOptions.set(root, host);
+  // Each render represents a new settings page. A prior failed test must not
+  // leave progress in Jotai's process-wide default store for the next page.
+  const store = createStore();
   await act(async () => {
-    root.render(React.createElement(OptionsApp));
+    root.render(<Provider store={store}><OverlayProvider target={host}><OptionsApp /></OverlayProvider></Provider>);
   });
   await act(async () => {
     await Promise.resolve();
@@ -1853,19 +1944,42 @@ function setInputValue(input: HTMLInputElement, value: string) {
   setter?.call(input, value);
 }
 
-function setTextareaValue(input: HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-  setter?.call(input, value);
+function expression(source: string) {
+  const parsed = parseDredgeExpression(source);
+  if (!parsed.ok) throw new Error(parsed.diagnostics[0].message);
+  return parsed.expression;
 }
 
-function getRegexTextarea(container: HTMLElement) {
-  const textarea = queryRegexTextarea(container);
-  if (!textarea) throw new Error("Regex textarea not found");
-  return textarea;
+async function openEditorMenu(container: HTMLElement, label: string, action?: string) {
+  const summary = getRuleDialog(container).querySelector<HTMLElement>(`summary[aria-label="${label}"]`);
+  if (!summary) throw new Error(`Menu missing: ${label}`);
+  await act(async () => summary.click());
+  if (action) await act(async () => { getButton(document.getElementById(summary.getAttribute("aria-controls")!)!, action).click(); });
+}
+async function chooseNewCase(container: HTMLElement, kind = "回复") {
+  await act(async () => getButton(container, "全部佬朋友（包括以后新增）").click());
+  await openEditorMenu(container, "添加条件组", kind);
+}
+async function openExpressionCode(container: HTMLElement) {
+  if (!getRuleDialog(container).querySelector(".dredge-case")) await chooseNewCase(container);
+  await act(async () => {
+    getButton(getRuleDialog(container), "代码").click();
+    await import("../app/DredgeExpressionCodeEditor");
+  });
 }
 
-function queryRegexTextarea(container: HTMLElement) {
-  return getRuleDialog(container).querySelector<HTMLTextAreaElement>("textarea");
+function getExpressionCode(container: HTMLElement) {
+  const element = getRuleDialog(container).querySelector<HTMLElement>(".cm-editor");
+  const view = element && EditorView.findFromDOM(element);
+  if (!view) throw new Error("Expression editor not found");
+  return view;
+}
+
+async function setExpressionCode(container: HTMLElement, source: string) {
+  await act(async () => {
+    const view = getExpressionCode(container);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } });
+  });
 }
 
 function getRuleDialog(container: HTMLElement) {
@@ -1874,45 +1988,26 @@ function getRuleDialog(container: HTMLElement) {
   return dialog;
 }
 
-function getRuleTypeButtons(container: HTMLElement) {
-  const field = Array.from(getRuleDialog(container).querySelectorAll<HTMLElement>(".dredge-rule-field")).find((candidate) => candidate.querySelector("span")?.textContent === "类型");
-  if (!field) throw new Error("Dredge rule type field not found");
-  return Array.from(field.querySelectorAll<HTMLButtonElement>("button"));
-}
-
-function getRuleTypeButton(container: HTMLElement, text: string) {
-  const button = getRuleTypeButtons(container).find((candidate) => candidate.textContent === text);
-  if (!button) throw new Error(`Dredge rule type button not found: ${text}`);
-  return button;
-}
-
-async function clickRuleTypeButton(container: HTMLElement, text: string) {
-  await act(async () => {
-    getRuleTypeButton(container, text).click();
-    await Promise.resolve();
-  });
-}
-
 function getCloseRuleDialogButton(container: HTMLElement) {
   const button = container.querySelector<HTMLButtonElement>("button[aria-label='关闭规则弹窗']");
   if (!button) throw new Error("Dredge rule dialog close button not found");
   return button;
 }
 
-function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
-  return {
-    schemaVersion: 2,
+function currentRule(patch: Partial<DredgeRule> & { kinds?: import("../shared/types").ActivityRefreshKind[]; expression?: import("../domain/dredgeExpression").DredgeExpression | null } = {}): DredgeRule {
+  return normalizeDredgeRule({
+    schemaVersion: 3,
     id: "rule",
     name: "规则",
     enabled: true,
     mode: "allow",
     usernames: "all",
     kinds: ["topic", "reply", "boost", "reaction", "like"],
-    patterns: [],
+    expression: null,
     createdAt: "2026-06-28T00:00:00.000Z",
     updatedAt: "2026-06-28T00:00:00.000Z",
     ...patch
-  };
+  })!;
 }
 
 function getBrowserNotificationCard(container: HTMLElement) {
@@ -1999,6 +2094,7 @@ function setupChrome({
   const storageListeners: Array<(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void> = [];
   const sendMessage = vi.fn(async (message) => {
     if (message.type === "getState") return { ok: true, data: currentState };
+    if (message.type === "timedActivitySession") return { ok: true, data: { visibleSurfaces: {}, updatedAt: new Date().toISOString() } };
     if (message.type === "getUpdateCheck") return { ok: true, data: updateCheck };
     if (message.type === "checkForUpdates") return { ok: true, data: updateCheck };
     if (message.type === "identifyCurrentAccount") {
@@ -2060,6 +2156,10 @@ function setupChrome({
     if (message.type === "updateFriend") {
       if (updateFriendError) return { ok: false, error: updateFriendError };
       currentState = updateFriend(currentState, message.username, message.patch);
+      return { ok: true, data: currentState };
+    }
+    if (message.type === "setDredgeRuleEnabled") {
+      currentState = upsertDredgeRule(currentState, { id: message.id, enabled: message.enabled });
       return { ok: true, data: currentState };
     }
     if (message.type === "upsertDredgeRule") {
@@ -2168,6 +2268,7 @@ function setupChrome({
   vi.stubGlobal("chrome", {
     storage: {
       local: createMockStorage({}),
+      session: createMockStorage({}),
       onChanged: {
         addListener: vi.fn((callback) => {
           storageListeners.push(callback);
@@ -2200,6 +2301,9 @@ function setupChrome({
       currentCloudArchiveState = nextCloudArchiveState;
     },
     emitStorageChange(changes: Record<string, chrome.storage.StorageChange>, areaName = "local") {
+      if (areaName === "session") {
+        void chrome.storage.session.set(Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.newValue])));
+      }
       for (const listener of storageListeners) listener(changes, areaName);
     }
   };

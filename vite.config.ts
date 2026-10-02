@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { createManifest, getTargetBrowser, getTargetOutDir } from "./scripts/manifest.mjs";
+import { validateBundledEmoji } from "./scripts/validate-bundled-emoji.mjs";
 
 const isWatchMode = process.argv.includes("--watch") || process.argv.includes("-w");
 const targetBrowser = getTargetBrowser();
@@ -17,9 +18,13 @@ export default defineConfig({
     react(),
     {
       name: "write-extension-manifest",
+      buildStart() {
+        validateBundledEmoji(__dirname);
+      },
       closeBundle() {
         mkdirSync(resolve(__dirname, outDir), { recursive: true });
         cpSync(resolve(__dirname, "public/icons"), resolve(__dirname, outDir, "icons"), { recursive: true });
+        cpSync(resolve(__dirname, "public/emoji"), resolve(__dirname, outDir, "emoji"), { recursive: true });
         writeFileSync(
           join(resolve(__dirname, outDir), "manifest.json"),
           `${JSON.stringify(createManifest(targetBrowser), null, 2)}\n`

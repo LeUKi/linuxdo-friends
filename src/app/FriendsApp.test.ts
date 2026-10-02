@@ -1,9 +1,11 @@
+import { createDredgeRunCoordinator } from "../background/dredgeRunCoordinator";
+import { OverlayProvider } from "./FloatingLayer";
 import React from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addFriendFromProfile, removeFriend, updateFriend } from "../domain/friends";
-import { clearLaoFindsItems, deleteLaoFindsItem, resetLaoFindsStartedAt } from "../domain/laoFinds";
+import { clearLaoFindsItems, deleteLaoFindsItem, normalizeDredgeRule, resetLaoFindsStartedAt } from "../domain/laoFinds";
 import { defaultAppState } from "../domain/defaultState";
 import { recordRequestAttempts } from "../domain/requestStats";
 import { createMockStorage } from "../test/mockStorage";
@@ -12,6 +14,10 @@ import { uiSceneStorageKeys } from "../storage/uiSceneStorage";
 import { CLOUD_AUTH_STORAGE_KEY } from "../storage/cloudAuthStorage";
 import { AUTO_REFRESH_SESSION_STORAGE_KEY, loadAutoRefreshSessionState } from "../storage/autoRefreshSessionStorage";
 import {
+  claimTimedActivityRefreshController,
+  registerTimedActivityRefreshSurface,
+  unregisterTimedActivityRefreshSurface,
+  patchTimedActivityRefreshSessionState,
   loadTimedActivityRefreshSessionState,
   TIMED_ACTIVITY_CONTROLLER_STORAGE_KEY,
   TIMED_ACTIVITY_SESSION_STORAGE_KEY,
@@ -21,7 +27,7 @@ import { resetRuntimeObserversForTest } from "../state/atoms";
 import { resetAutoRefreshSessionObserverForTest } from "../state/autoRefreshAtoms";
 import { resetTimedActivityRefreshSessionObserverForTest } from "../state/timedActivityRefreshAtoms";
 import { resetUiSceneObserverForTest } from "../state/uiSceneAtoms";
-import type { ActivityRefreshScope, AppState, BackgroundResponse, CloudArchiveLocalStateResult, DredgeRule, PageScriptStatusSnapshot, SiteDataTaskProgress } from "../shared/types";
+import type { ActivityRefreshScope, AppState, BackgroundResponse, CloudArchiveLocalStateResult, DredgeRule, LegacyDredgeRule, PageScriptStatusSnapshot, SiteDataTaskProgress } from "../shared/types";
 import { absoluteLinuxDoUrl, eventHappenedInside, isLinuxDoActivityHref, shouldHandleActivityLinkClick } from "./activityLinks";
 import { FriendsApp } from "./FriendsApp";
 
@@ -196,10 +202,10 @@ describe("FriendsApp UI scene persistence", () => {
     });
   });
 
-  it("scrolls to the feed top when switching to the feed tab", async () => {
+  it("starts the first feed visit below the sticky header without smooth scrolling", async () => {
     const session = createMockStorage({ [uiSceneStorageKeys.version]: 1 });
     const frameCallbacks: FrameRequestCallback[] = [];
-    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       frameCallbacks.push(callback);
       return frameCallbacks.length;
     });
@@ -221,9 +227,31 @@ describe("FriendsApp UI scene persistence", () => {
       frameCallbacks.forEach((callback) => callback(0));
     });
 
-    expect(raf).toHaveBeenCalled();
-    expect(scrollTo).toHaveBeenCalledWith({ top: 152, behavior: "smooth" });
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 152, behavior: "auto" }));
+    expect(scrollTo.mock.calls.some(([options]) => options?.behavior === "smooth")).toBe(false);
     rect.mockRestore();
+  });
+
+  it("creates each list on first visit and retains its page while switching tabs", async () => {
+    const session = createMockStorage({ [uiSceneStorageKeys.version]: 1 });
+    setupChrome({ session, state: activityFeedState() });
+    const { container } = await renderFriendsApp();
+    expect(container.querySelector('[data-activity-page="feed"]')).toBeNull();
+    expect(container.querySelector('[data-activity-page="finds"]')).toBeNull();
+
+    await act(async () => getButton(container, "佬友圈").click());
+    const feed = container.querySelector<HTMLElement>('[data-activity-page="feed"]');
+    expect(feed).toBeTruthy();
+    expect(getButton(container, "佬友圈").getAttribute("aria-description")).toBe("再次点击回到顶部");
+    await act(async () => getButton(container, "佬有料").click());
+    const finds = container.querySelector<HTMLElement>('[data-activity-page="finds"]');
+    expect(finds).toBeTruthy();
+    expect(container.querySelector('[data-activity-page="feed"]')).toBe(feed);
+    expect(feed?.style.display).toBe("none");
+    await act(async () => getButton(container, "佬友圈").click());
+    expect(container.querySelector('[data-activity-page="feed"]')).toBe(feed);
+    expect(feed?.style.display).not.toBe("none");
+    expect(finds?.style.display).toBe("none");
   });
 
   it("resets a stale restored user filter to all", async () => {
@@ -1092,7 +1120,9 @@ describe("FriendsApp UI scene persistence", () => {
     });
 
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "openOptionsPage", hash: "#scope" });
-    expect(container.textContent).not.toContain("打捞规则");
+    // A visited finds page may retain its hidden empty-state guidance. Opening
+    // settings must not embed the rule editor in the lightweight management UI.
+    expect(container.querySelector(".dredge-rule-editor")).toBeNull();
     expect(container.querySelector(".modal")).toBeFalsy();
     expect(session.dump()).toMatchObject({
       [uiSceneStorageKeys.addFriendModalOpen]: false
@@ -1719,7 +1749,7 @@ describe("FriendsApp UI scene persistence", () => {
     });
     const { container } = await renderFriendsApp("side-panel");
 
-    expect(container.querySelector(".filter-popover-kind .filter-popover-menu")).toBeTruthy();
+    expect(container.querySelector(".filter-popover-menu-kind")).toBeTruthy();
     const options = Array.from(container.querySelectorAll<HTMLButtonElement>(".filter-popover-menu button"));
     const optionText = options.map((option) => option.textContent?.trim());
 
@@ -1738,7 +1768,7 @@ describe("FriendsApp UI scene persistence", () => {
     setupChrome({ session, state: activityFeedState() });
     const { container } = await renderFriendsApp("side-panel");
 
-    expect(container.querySelector(".filter-popover-user .filter-popover-menu")).toBeTruthy();
+    expect(container.querySelector(".filter-popover-menu-user")).toBeTruthy();
     const userMenuOptions = Array.from(container.querySelectorAll<HTMLButtonElement>(".filter-popover-menu button"));
 
     expect(userMenuOptions[0]?.textContent?.trim()).toBe("全部1");
@@ -1897,7 +1927,7 @@ describe("FriendsApp UI scene persistence", () => {
         heartbeats: [],
         updatedAt: "2026-06-28T00:00:00.000Z"
       },
-      { type: "openLinuxDoHome" }
+      { type: "repairLinuxDoPageScript", tabId: undefined }
     ],
     [
       "challenge",
@@ -1917,7 +1947,7 @@ describe("FriendsApp UI scene persistence", () => {
         ],
         updatedAt: new Date().toISOString()
       },
-      { type: "openLinuxDoHome" }
+      { type: "activateLinuxDoPageTab", tabId: 321 }
     ],
     [
       "stale",
@@ -1937,7 +1967,7 @@ describe("FriendsApp UI scene persistence", () => {
         ],
         updatedAt: "2026-06-28T00:00:00.000Z"
       },
-      { type: "repairLinuxDoPageScript", tabId: 321 }
+      { type: "repairLinuxDoPageScript", tabId: undefined }
     ]
   ] satisfies Array<[string, PageScriptStatusSnapshot, Record<string, unknown>]>)("maps %s page-status chip clicks to the expected command", async (_name, pageStatus, expectedCommand) => {
     const session = createMockStorage({ [uiSceneStorageKeys.version]: 1 });
@@ -1950,6 +1980,14 @@ describe("FriendsApp UI scene persistence", () => {
     });
 
     expect(chromeMock.sendMessage).toHaveBeenCalledWith(expectedCommand);
+    const badge = container.querySelector<HTMLButtonElement>(".page-script-badge");
+    if (pageStatus.status === "challenge") {
+      expect(badge?.getAttribute("aria-label")).toContain("点击切换到验证页面");
+      expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "repairLinuxDoPageScript" }));
+    } else {
+      expect(badge?.title).toContain("检查并恢复连接");
+    }
+    expect(chromeMock.sendMessage).not.toHaveBeenCalledWith({ type: "openLinuxDoHome" });
   });
 
   it("shows installed version and triggers an update check when the plugin opens", async () => {
@@ -2344,6 +2382,62 @@ describe("FriendsApp UI scene persistence", () => {
     vi.useRealTimers();
   });
 
+  it("offers stop with no rules and explains the actual slow request before any completed count advances", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-28T00:00:14.000Z"));
+    const session = createMockStorage({ [uiSceneStorageKeys.version]: 1 });
+    const chromeMock = setupChrome({ session, state: { ...timedActivityState(), dredgeRules: [] }, progress: {
+      taskId: "slow-page-request", taskType: "activity", scope: { kind: "topic" }, status: "running",
+      completed: 0, total: 4, currentLabel: "话题 @neo", source: "existing_tab", phase: "request",
+      requestStartedAt: "2026-06-28T00:00:00.000Z", startedAt: "2026-06-28T00:00:00.000Z", updatedAt: "2026-06-28T00:00:00.000Z"
+    } });
+    const { container } = await renderFriendsApp("side-panel");
+    expect(getButton(container, "停止").disabled).toBe(false);
+    await act(async () => container.querySelector<HTMLButtonElement>(".timed-refresh-main")!.click());
+    expect(container.textContent).toContain("已完成 0／4");
+    expect(container.textContent).toContain("正在请求：话题 @neo");
+    expect(container.textContent).toContain("页面请求");
+    expect(container.textContent).toContain("已等待 14 秒");
+    expect(container.textContent).not.toContain("响应较慢");
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(container.textContent).toContain("响应较慢，可继续等待或停止");
+    await act(async () => getButton(container, "停止").click());
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith({ type: "stopActivityRefresh", runId: undefined, taskId: "slow-page-request" });
+    expect(container.querySelector(".timed-refresh-control .spin-icon")).toBeNull();
+    expect(container.textContent).not.toContain("已停止打捞，自动捞料已关闭");
+    expect(container.querySelector(".header-stop-feedback")?.innerHTML).toBe("");
+    expect(container.querySelector(".header-stop-feedback")?.nextElementSibling?.classList.contains("tab-bar")).toBe(true);
+  });
+
+  it("releases a hung round on stop and ignores its late result while a new round is running", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-28T00:00:00.000Z"));
+    const session = createMockStorage({ [uiSceneStorageKeys.version]: 1, [uiSceneStorageKeys.tab]: "finds" });
+    const state = timedActivityState({ timedActivityRefreshEnabled: false });
+    let resolveOld!: (value: BackgroundResponse<AppState>) => void;
+    let resolveNew!: (value: BackgroundResponse<AppState>) => void;
+    const chromeMock = setupChrome({ session, state, refreshActivityResponses: [
+      () => new Promise((done) => { resolveOld = done; }),
+      () => new Promise((done) => { resolveNew = done; })
+    ] });
+    const { container } = await renderFriendsApp("side-panel");
+    await act(async () => getButton(container, "立即打捞").click());
+    const oldRunId = activityRefreshCommands(chromeMock)[0].timedRunId;
+    await act(async () => getButton(container, "停止").click());
+    expect((await loadTimedActivityRefreshSessionState(session)).activeRunId).toBeUndefined();
+    expect(getButton(container, "立即打捞").disabled).toBe(false);
+    await act(async () => getButton(container, "立即打捞").click());
+    const newRunId = activityRefreshCommands(chromeMock)[1].timedRunId;
+    expect(newRunId).not.toBe(oldRunId);
+    await act(async () => resolveOld({ ok: true, data: { ...state, settings: { ...state.settings, timedActivityRefreshEnabled: true } } }));
+    expect((await loadTimedActivityRefreshSessionState(session)).activeRunId).toBe(newRunId);
+    expect(container.querySelector(".timed-refresh-copy")!.textContent).toContain("打捞中");
+    expect(activityRefreshCommands(chromeMock)).toHaveLength(2);
+    expect(chromeMock.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: "completeRuleDerivedLaoFindsDredge", runId: oldRunId }));
+    await act(async () => resolveNew({ ok: true, data: state }));
+    expect((await loadTimedActivityRefreshSessionState(session)).activeRunId).toBeUndefined();
+  });
+
   it("updates the header dredging countdown while the side panel stays open", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-28T00:00:00.000Z"));
@@ -2404,6 +2498,7 @@ describe("FriendsApp UI scene persistence", () => {
       { type: "refreshFriendActivity", scope: { kind: "reaction", usernames: ["neo"] } }
     ]);
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({
+      runId: expect.any(String),
       type: "completeRuleDerivedLaoFindsDredge",
       startedAt: "2026-06-28T00:00:00.000Z",
       scopes: [
@@ -2448,6 +2543,7 @@ describe("FriendsApp UI scene persistence", () => {
 
     expect(activityRefreshMessages(chromeMock)).toEqual([{ type: "refreshFriendActivity", scope: { kind: "all" } }]);
     expect(chromeMock.sendMessage).toHaveBeenCalledWith({
+      runId: expect.any(String),
       type: "completeRuleDerivedLaoFindsDredge",
       startedAt: "2026-06-28T00:00:00.000Z",
       scopes: [{ kind: "all" }],
@@ -2804,6 +2900,38 @@ describe("FriendsApp UI scene persistence", () => {
     vi.useRealTimers();
   });
 
+  it("backs off after a failed begin rather than repeatedly scheduling an overdue timer", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-28T00:00:00.000Z"));
+    const session = createMockStorage({ [uiSceneStorageKeys.version]: 1 });
+    const chromeMock = setupChrome({ session, state: timedActivityState({ timedActivityRefreshEnabled: true, timedActivityRefreshIntervalMinutes: 1 / 6 }) });
+    const normalSend = chromeMock.sendMessage.getMockImplementation()!;
+    chromeMock.sendMessage.mockImplementation(async (message) => message.type === "beginDredgeRun" ? { ok: false, error: "已有刷新正在进行。" } : normalSend(message));
+    await renderFriendsApp("side-panel");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const starts = () => chromeMock.sendMessage.mock.calls.filter(([message]) => message.type === "beginDredgeRun").length;
+    expect(starts()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(14_001); });
+    expect(starts()).toBe(2);
+    expect(activityRefreshMessages(chromeMock)).toHaveLength(0);
+  });
+
+  it("waits a full interval after an empty round even when an older completion is overdue", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-28T00:00:00.000Z"));
+    const session = createMockStorage({ [uiSceneStorageKeys.version]: 1, [TIMED_ACTIVITY_SESSION_STORAGE_KEY]: { lastFinishedAt: "2026-06-27T23:00:00.000Z" } });
+    const chromeMock = setupChrome({ session, state: { ...timedActivityState({ timedActivityRefreshEnabled: true, timedActivityRefreshIntervalMinutes: 1 / 6 }), dredgeRules: [] } });
+    await renderFriendsApp("side-panel");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const starts = () => chromeMock.sendMessage.mock.calls.filter(([message]) => message.type === "beginDredgeRun").length;
+    expect(starts()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+    expect(starts()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(starts()).toBe(2);
+    expect(activityRefreshMessages(chromeMock)).toHaveLength(0);
+  });
+
   it("records a no-target timed refresh without requesting activity", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-06-28T00:00:00.000Z"));
@@ -2830,7 +2958,7 @@ describe("FriendsApp UI scene persistence", () => {
     expect(await loadTimedActivityRefreshSessionState(session)).toMatchObject({
       lastScopeMode: "rules",
       noTargetAt: "2026-06-28T00:00:00.000Z",
-      noTargetMessage: "没有启用规则",
+      noTargetMessage: "没有可请求对象",
       nextDueAt: "2026-06-28T02:00:00.000Z",
       pendingDue: false
     });
@@ -3372,10 +3500,10 @@ async function renderFriendsApp(
   mountedFriendsAppRoots.push(mounted);
   await act(async () => {
     root.render(
-      React.createElement(FriendsApp, {
+      React.createElement(OverlayProvider, { target: host, children: React.createElement(FriendsApp, {
         ...(surface ? { surface } : {}),
         ...(tooltipPortalTarget ? { friendNoteTooltipPortalTarget: tooltipPortalTarget } : {})
-      })
+      }) })
     );
   });
   await act(async () => {
@@ -3463,7 +3591,42 @@ function setupChrome({
       await setSession(value);
     };
   }
+  const runs = createDredgeRunCoordinator({
+    loadState: async () => currentState,
+    loadSession: () => loadTimedActivityRefreshSessionState(session),
+    patchSession: (patch) => patchTimedActivityRefreshSessionState(patch, session),
+    claim: (surfaceId) => claimTimedActivityRefreshController(surfaceId, session),
+    isRequestRunning: () => false,
+    retire: () => undefined
+  });
+  async function notifySession<T>(work: () => Promise<T>): Promise<{ ok: true; data: T }> {
+    const data = await work();
+    for (const listener of storageListeners) listener({ [TIMED_ACTIVITY_SESSION_STORAGE_KEY]: { newValue: session.dump()[TIMED_ACTIVITY_SESSION_STORAGE_KEY] } }, "session");
+    return { ok: true, data };
+  }
   const sendMessage = vi.fn(async (message) => {
+    if (message.type === "stopActivityRefresh") return notifySession(() => runs.serialize(async () => {
+      const active = await loadTimedActivityRefreshSessionState(session);
+      if (message.runId && active.activeRunId === message.runId) await runs.finish(message.runId, "cancel");
+      currentState = { ...currentState, settings: { ...currentState.settings, timedActivityRefreshEnabled: false } };
+      if (progress?.taskType === "activity" && (progress.taskId === message.taskId || progress.timedRunId === message.runId)) progress = { ...progress, status: "cancelled", finishedAt: new Date().toISOString() };
+      return { state: currentState, session: await loadTimedActivityRefreshSessionState(session), progress, stopped: true, message: "已停止打捞，自动捞料已关闭" };
+    }));
+    if (message.type === "beginDredgeRun") {
+      try { return await notifySession(() => runs.serialize(() => runs.begin(message.surfaceId, message.trigger))); }
+      catch (error) { return { ok: false, error: (error as Error).message }; }
+    }
+    if (message.type === "finishDredgeRun") return notifySession(() => runs.serialize(() => runs.finish(message.runId, message.outcome, message.message, message.reason)));
+    if (message.type === "timedActivitySession") {
+      return runs.serialize(async () => {
+        if (message.operation === "register") return { ok: true, data: await registerTimedActivityRefreshSurface(message.surfaceId, "side-panel", session) };
+        if (message.operation === "unregister") return { ok: true, data: await unregisterTimedActivityRefreshSurface(message.surfaceId, session) };
+        if (message.operation === "claim") return { ok: true, data: await claimTimedActivityRefreshController(message.surfaceId, session) };
+        if (message.operation === "patch") return { ok: true, data: await patchTimedActivityRefreshSessionState(message.patch, session) };
+        return { ok: true, data: await runs.reconcile() };
+      });
+    }
+
     if (message.type === "getState") return { ok: true, data: currentState };
     if (message.type === "getPageScriptStatus") {
       return { ok: true, data: pageStatus };
@@ -3687,8 +3850,8 @@ function activityFeedState(url = "/t/topic/1"): AppState {
   };
 }
 
-function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
-  return {
+function currentRule(patch: Partial<LegacyDredgeRule> = {}): DredgeRule {
+  return normalizeDredgeRule({
     schemaVersion: 2,
     id: "rule",
     name: "Rule",
@@ -3700,7 +3863,7 @@ function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
     createdAt: "2026-06-28T00:00:00.000Z",
     updatedAt: "2026-06-28T00:00:00.000Z",
     ...patch
-  };
+  });
 }
 
 function timedActivityState(settings: Partial<AppState["settings"]> = {}): AppState {

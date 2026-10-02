@@ -1,4 +1,5 @@
 import type { RefreshFailureReason } from "../shared/types";
+import { isCloudflareChallengeElement, isCloudflareChallengeTitle } from "../shared/cloudflareChallenge";
 
 export type ClassifiedResponse =
   | { ok: true; json: unknown }
@@ -32,15 +33,36 @@ export async function classifyFetchResponse(response: Response): Promise<Classif
 }
 
 export function looksLikeChallengeHtml(text: string, contentType: string | null = null): boolean {
-  const lowered = text.trimStart().slice(0, 4000).toLowerCase();
-  if (!looksLikeHtml(lowered, contentType)) return false;
-  return (
-    lowered.includes("cf-mitigated") ||
-    /<title[^>]*>\s*just a moment(?:\.{3}|…)?\s*<\/title>/.test(lowered) ||
-    lowered.includes("challenge-error-text") ||
-    lowered.includes("/cdn-cgi/challenge-platform/") ||
-    lowered.includes("enable javascript and cookies")
-  );
+  const html = text.trimStart().slice(0, 4000);
+  if (!looksLikeHtml(html.toLowerCase(), contentType)) return false;
+  // Workers have no DOMParser. Inspect actual opening tags, skipping comments and
+  // raw-text element contents so quoted examples in scripts/body are not signals.
+  const tags = /<!--[\s\S]*?(?:-->|$)|<([a-z][\w:-]*)\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi;
+  for (let match = tags.exec(html); match; match = tags.exec(html)) {
+    if (!match[1]) continue;
+    const tag = match[1].toLowerCase();
+    const attributes = readAttributes(match[2]);
+    if (isCloudflareChallengeElement(tag, (name) => attributes.get(name) ?? null)) return true;
+    if (/^(?:script|style|title|textarea|xmp|iframe|noembed|noframes)$/.test(tag)) {
+      const close = new RegExp(`</${tag}\\s*>`, "gi");
+      close.lastIndex = tags.lastIndex;
+      const ending = close.exec(html);
+      const contentEnd = ending?.index ?? html.length;
+      if (tag === "title" && isCloudflareChallengeTitle(html.slice(tags.lastIndex, contentEnd))) return true;
+      tags.lastIndex = ending ? close.lastIndex : html.length;
+    }
+  }
+  return false;
+}
+
+function readAttributes(source: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  const pattern = /([^\s=/'"<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (const match of source.matchAll(pattern)) {
+    const name = match[1].toLowerCase();
+    if (!attributes.has(name)) attributes.set(name, match[2] ?? match[3] ?? match[4] ?? "");
+  }
+  return attributes;
 }
 
 function hasCloudflareChallengeHeader(response: Response): boolean {

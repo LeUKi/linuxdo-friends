@@ -1,0 +1,290 @@
+[
+  {
+    "capsule": {
+      "clientWidth": 136,
+      "height": 28,
+      "scrollWidth": 136,
+      "width": 137.8125,
+      "x": 577.171875,
+      "y": 164.5
+    },
+    "feedback": {
+      "clientWidth": 332,
+      "height": 54,
+      "scrollWidth": 332,
+      "width": 332,
+      "x": 474,
+      "y": 202.5
+    },
+    "header": {
+      "clientWidth": 332,
+      "height": 94,
+      "scrollWidth": 332,
+      "width": 332,
+      "x": 474,
+      "y": 98.5
+    },
+    "shell": {
+      "clientWidth": 360,
+      "height": 610.6953125,
+      "scrollWidth": 360,
+      "width": 360,
+      "x": 460,
+      "y": 84.5
+    },
+    "state": "打捞中 16%",
+    "stop": {
+      "clientWidth": 83,
+      "height": 28,
+      "scrollWidth": 83,
+      "width": 85.015625,
+      "x": 720.984375,
+      "y": 164.5
+    },
+    "title": {
+      "clientWidth": 91,
+      "height": 33.5,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 119.5
+    },
+    "version": {
+      "clientWidth": 91,
+      "height": 24,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 157
+    }
+  },
+  {
+    "capsule": {
+      "clientWidth": 199,
+      "height": 28,
+      "scrollWidth": 199,
+      "width": 200.984375,
+      "x": 494,
+      "y": 257
+    },
+    "feedback": {
+      "clientWidth": 292,
+      "height": 54,
+      "scrollWidth": 292,
+      "width": 292,
+      "x": 494,
+      "y": 295
+    },
+    "header": {
+      "clientWidth": 292,
+      "height": 186.5,
+      "scrollWidth": 292,
+      "width": 292,
+      "x": 494,
+      "y": 98.5
+    },
+    "shell": {
+      "clientWidth": 320,
+      "height": 703.1953125,
+      "scrollWidth": 320,
+      "width": 320,
+      "x": 480,
+      "y": 84.5
+    },
+    "state": "打捞中 16%",
+    "stop": {
+      "clientWidth": 83,
+      "height": 28,
+      "scrollWidth": 83,
+      "width": 85.015625,
+      "x": 700.984375,
+      "y": 257
+    },
+    "title": {
+      "clientWidth": 292,
+      "height": 33.5,
+      "scrollWidth": 292,
+      "width": 292,
+      "x": 494,
+      "y": 119.5
+    },
+    "version": {
+      "clientWidth": 292,
+      "height": 24,
+      "scrollWidth": 292,
+      "width": 292,
+      "x": 494,
+      "y": 157
+    }
+  },
+  {
+    "capsule": {
+      "clientWidth": 256,
+      "height": 28,
+      "scrollWidth": 256,
+      "width": 257.8125,
+      "x": 517.171875,
+      "y": 164.5
+    },
+    "feedback": {
+      "clientWidth": 452,
+      "height": 36,
+      "scrollWidth": 452,
+      "width": 452,
+      "x": 414,
+      "y": 202.5
+    },
+    "header": {
+      "clientWidth": 452,
+      "height": 94,
+      "scrollWidth": 452,
+      "width": 452,
+      "x": 414,
+      "y": 98.5
+    },
+    "shell": {
+      "clientWidth": 480,
+      "height": 600,
+      "scrollWidth": 480,
+      "width": 480,
+      "x": 400,
+      "y": 84.5
+    },
+    "state": "打捞中 16%",
+    "stop": {
+      "clientWidth": 83,
+      "height": 28,
+      "scrollWidth": 83,
+      "width": 85.015625,
+      "x": 780.984375,
+      "y": 164.5
+    },
+    "title": {
+      "clientWidth": 91,
+      "height": 33.5,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 414,
+      "y": 119.5
+    },
+    "version": {
+      "clientWidth": 91,
+      "height": 24,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 414,
+      "y": 157
+    }
+  },
+  {
+    "capsule": {
+      "clientWidth": 126,
+      "height": 28,
+      "scrollWidth": 126,
+      "width": 128.15625,
+      "x": 577.171875,
+      "y": 164.5
+    },
+    "feedback": {
+      "clientWidth": 0,
+      "height": 0,
+      "scrollWidth": 0,
+      "width": 0,
+      "x": 0,
+      "y": 0
+    },
+    "header": {
+      "clientWidth": 332,
+      "height": 94,
+      "scrollWidth": 332,
+      "width": 332,
+      "x": 474,
+      "y": 98.5
+    },
+    "shell": {
+      "clientWidth": 360,
+      "height": 600,
+      "scrollWidth": 360,
+      "width": 360,
+      "x": 460,
+      "y": 84.5
+    },
+    "state": "打捞中 16%",
+    "stop": {
+      "clientWidth": 93,
+      "height": 28,
+      "scrollWidth": 93,
+      "width": 94.671875,
+      "x": 711.328125,
+      "y": 164.5
+    },
+    "title": {
+      "clientWidth": 91,
+      "height": 33.5,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 119.5
+    },
+    "version": {
+      "clientWidth": 91,
+      "height": 24,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 157
+    }
+  },
+  {
+    "capsule": {
+      "clientWidth": 227,
+      "height": 28,
+      "scrollWidth": 227,
+      "width": 228.828125,
+      "x": 577.171875,
+      "y": 164.5
+    },
+    "feedback": {
+      "clientWidth": 332,
+      "height": 18,
+      "scrollWidth": 332,
+      "width": 332,
+      "x": 474,
+      "y": 202.5
+    },
+    "header": {
+      "clientWidth": 332,
+      "height": 94,
+      "scrollWidth": 332,
+      "width": 332,
+      "x": 474,
+      "y": 98.5
+    },
+    "shell": {
+      "clientWidth": 360,
+      "height": 600,
+      "scrollWidth": 360,
+      "width": 360,
+      "x": 460,
+      "y": 84.5
+    },
+    "state": "无规则",
+    "stop": null,
+    "title": {
+      "clientWidth": 91,
+      "height": 33.5,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 119.5
+    },
+    "version": {
+      "clientWidth": 91,
+      "height": 24,
+      "scrollWidth": 91,
+      "width": 91.171875,
+      "x": 474,
+      "y": 157
+    }
+  }
+]

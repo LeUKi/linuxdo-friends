@@ -144,6 +144,35 @@
   gap: 8px;
 }
 
+.dredge-request-overview {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dredge-request-overview strong { color: var(--text-strong); }
+
+.dredge-rule-request-count {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dredge-request-warning {
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+.dredge-rule-toggle-error { margin: 0; color: var(--danger); font-size: 12px; }
+
 
 .dredge-rule-row {
   display: flex;
@@ -215,7 +244,7 @@
   gap: 6px;
 }
 
-.dredge-rule-summary span {
+.dredge-rule-summary > span {
   min-width: 0;
   overflow: hidden;
   color: var(--text-muted);
@@ -316,4 +345,436 @@
   padding: 7px 8px;
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* Both expression editors share the rule dialog's local draft. */
+.dredge-rule-modal {
+  width: min(900px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+}
+
+.dredge-expression-editor,
+.dredge-expression-visual,
+.dredge-expression-group,
+.dredge-expression-condition,
+.dredge-expression-operand,
+.dredge-expression-arguments,
+.dredge-expression-argument,
+.dredge-expression-code {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.dredge-expression-toolbar,
+.dredge-expression-tabs,
+.dredge-expression-actions,
+.dredge-expression-node-head,
+.dredge-expression-node-actions,
+.dredge-expression-group-head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dredge-expression-toolbar,
+.dredge-expression-node-head {
+  justify-content: space-between;
+}
+
+.dredge-expression-toolbar strong {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+
+.dredge-expression-tabs button,
+.dredge-expression-actions button,
+.dredge-expression-node-actions button,
+.dredge-expression-arguments > button,
+.dredge-expression-emoji > button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.dredge-expression-tabs [aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+}
+
+.dredge-expression-visual {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.dredge-expression-visual legend,
+.dredge-expression-hint,
+.dredge-expression-empty,
+.dredge-expression-preview,
+.dredge-expression-node-head > span,
+.dredge-expression-argument > span,
+.dredge-expression-flags,
+.dredge-expression-null {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.dredge-expression-hint,
+.dredge-expression-empty {
+  margin: 0;
+}
+
+.dredge-expression-node {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.dredge-expression-group .dredge-expression-node {
+  border-left: 3px solid var(--accent-border);
+}
+
+.dredge-expression-simple {
+  display: grid;
+  grid-template-columns: minmax(90px, 1fr) minmax(90px, 1fr) minmax(100px, 2fr);
+  min-width: 0;
+  align-items: start;
+  gap: 6px;
+}
+
+.dredge-expression-editor input,
+.dredge-expression-editor select {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: 32px;
+  margin: 0;
+  padding: 5px 7px;
+  font-size: 12px;
+}
+
+.dredge-expression-group-head > select {
+  width: auto;
+}
+
+.dredge-expression-negate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dredge-expression-negate input {
+  width: auto;
+  min-height: 0;
+}
+
+.dredge-expression-flags {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+}
+
+.dredge-expression-flags input {
+  width: 110px;
+}
+
+.dredge-expression-operand {
+  padding: 6px;
+  border: 1px solid var(--border-muted);
+  border-radius: 4px;
+}
+
+.dredge-expression-comparison {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+
+.dredge-expression-preview {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  border-radius: 5px;
+  background: var(--surface-muted);
+  padding: 8px;
+}
+
+.dredge-expression-preview > span:first-child {
+  font-weight: 700;
+  color: var(--text-subtle);
+}
+
+.dredge-expression-errors {
+  padding: 8px;
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+  border-radius: 5px;
+  background: var(--danger-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dredge-expression-emoji {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px;
+}
+
+.dredge-expression-emoji > input {
+  flex: 1 1 90px;
+  width: 90px;
+}
+
+.dredge-expression-emoji-list {
+  display: grid;
+  flex: 1 1 100%;
+  max-height: 200px;
+  gap: 3px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.dredge-expression-emoji-list > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.dredge-expression-emoji-list > button > span {
+  overflow-wrap: anywhere;
+}
+
+.dredge-expression-emoji-list small {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.dredge-expression-emoji-list img,
+.dredge-expression-completion-emoji img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.dredge-expression-completion-emoji {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+}
+
+.dredge-code-editor {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.dredge-code-editor .cm-editor {
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.dredge-code-editor .cm-editor.cm-focused {
+  outline: 2px solid var(--accent-border);
+  outline-offset: -2px;
+}
+
+.dredge-code-editor .cm-scroller {
+  max-height: 320px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.65;
+}
+
+.dredge-code-editor .cm-content,
+.dredge-code-editor .cm-gutter {
+  min-height: 130px;
+}
+
+.dredge-code-editor .cm-content {
+  padding: 8px 0;
+  caret-color: var(--text-strong);
+}
+
+.dredge-code-editor .cm-gutters {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+
+.dredge-code-editor .cm-tooltip,
+.app-overlay-host .cm-tooltip {
+  max-width: min(480px, 80vw);
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-strong);
+}
+
+.dredge-code-editor .cm-tooltip-autocomplete > ul > li[aria-selected="true"],
+.app-overlay-host .cm-tooltip-autocomplete > ul > li[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.dredge-code-editor .cm-selectionBackground,
+.dredge-code-editor .cm-focused .cm-selectionBackground {
+  background: var(--accent-soft);
+}
+
+.dredge-token-identifier { color: var(--accent-text); }
+.dredge-token-string { color: light-dark(#22743a, #96d3a4); }
+.dredge-token-number { color: light-dark(#87551a, #e7b975); }
+.dredge-token-boolean,
+.dredge-token-null { color: light-dark(#8544a8, #d3a4eb); }
+.dredge-token-operator { color: light-dark(#a4445b, #e9a5b5); }
+.dredge-token-punctuation { color: var(--text-muted); }
+.dredge-token-invalid { text-decoration: underline wavy var(--danger); }
+
+@media (max-width: 620px) {
+  .dredge-expression-simple { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dredge-expression-simple > :nth-child(3) { grid-column: 1 / -1; }
+  .dredge-expression-comparison { grid-template-columns: minmax(0, 1fr); }
+  .dredge-expression-group .dredge-expression-node { padding: 5px; }
+  .dredge-expression-node-head { align-items: flex-start; }
+}
+
+.dredge-expression-field-help {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.dredge-completion-emoji-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  vertical-align: middle;
+  margin-right: 5px;
+}
+
+.emoji-local-image {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 26px;
+  vertical-align: middle;
+}
+
+.emoji-local-image img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.emoji-local-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 4px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.emoji-image-progress {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.emoji-image-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.emoji-image-progress-heading > span,
+.emoji-image-progress-counts {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.emoji-image-progress-counts {
+  margin: 0;
+}
+
+.emoji-image-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent-text);
+}
+
+.emoji-image-progress details {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.emoji-image-progress details ul {
+  max-height: 150px;
+  overflow-y: auto;
+  padding-left: 18px;
+}
+
+.emoji-image-progress.is-compact {
+  gap: 4px;
+  padding: 7px 8px;
+}
+
+.emoji-image-progress.is-compact .emoji-image-progress-counts {
+  font-size: 11px;
+}
+
+.emoji-local-image.is-stale {
+  border-radius: 6px;
+  outline: 1px solid var(--warning, #d99728);
+  animation: emoji-old-version-glow 2s ease-in-out infinite;
+}
+
+@keyframes emoji-old-version-glow {
+  0%, 100% { box-shadow: 0 0 2px 1px color-mix(in srgb, var(--warning, #d99728) 18%, transparent); }
+  50% { box-shadow: 0 0 8px 3px color-mix(in srgb, var(--warning, #d99728) 48%, transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emoji-local-image.is-stale {
+    animation: none;
+    box-shadow: 0 0 3px 1px color-mix(in srgb, var(--warning, #d99728) 28%, transparent);
+  }
 }

@@ -1,0 +1,19 @@
+.virtual-activity-list {
+  position: relative;
+  width: 100%;
+  contain: layout style;
+  overflow-anchor: none;
+}
+
+.virtual-activity-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.virtual-activity-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  will-change: transform;
+}

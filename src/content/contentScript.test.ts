@@ -3,6 +3,7 @@ import { extractBoosts, extractReactions, extractUserActions, normalizeFriendAct
 import { extractFriendProfile } from "../api/profileParser";
 import { defaultAppState } from "../domain/defaultState";
 import { addFriendFromProfile, updateFriend } from "../domain/friends";
+import type { ContentScriptHeartbeatMessage } from "../shared/types";
 
 vi.mock("../app/FriendNoteEditor", async () => {
   const React = await import("react");
@@ -1536,6 +1537,63 @@ describe("content script friend markers", () => {
     expect(heartbeatMessages(sendMessage)).toContainEqual(expect.objectContaining({ status: "ready" }));
   });
 
+  it.each([
+    '<script src="/cdn-cgi/challenge-platform/scripts/precursor/main.js"></script>',
+    '<script src="/cdn-cgi/challenge-platform/h/g/jsd/r/abc123"></script>',
+    '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
+  ])("keeps the page heartbeat ready with an ordinary Cloudflare script %s", async (script) => {
+    document.head.innerHTML = script;
+    document.title = "LINUX DO - 新的理想型社区";
+    document.body.innerHTML = "<article>正常主题内容</article>";
+    const sendMessage = vi.fn(async () => ({ ok: true, data: defaultAppState }));
+    vi.stubGlobal("chrome", {
+      runtime: { sendMessage, onMessage: { addListener: vi.fn() } },
+      storage: { local: createMockLocalStorage(), onChanged: { addListener: vi.fn() } }
+    });
+
+    await import("./contentScript");
+    await flushContentScriptAsyncWork();
+
+    expect(heartbeatMessages(sendMessage)).toContainEqual(expect.objectContaining({ status: "ready" }));
+    expect(heartbeatMessages(sendMessage)).not.toContainEqual(expect.objectContaining({ status: "challenge" }));
+  });
+
+  it.each(["ready", "challenge"])("answers a read-only page status probe with the same %s status as the heartbeat", async (status) => {
+    document.title = status === "challenge" ? "Just a moment..." : "普通主题 - LINUX DO";
+    let listener: ((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean) | undefined;
+    const sendMessage = vi.fn(async () => ({ ok: true, data: defaultAppState }));
+    const local = createMockLocalStorage();
+    const getStorage = vi.spyOn(local, "get");
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("chrome", {
+      runtime: { sendMessage, onMessage: { addListener: vi.fn((callback) => { listener = callback; }) } },
+      storage: { local, onChanged: { addListener: vi.fn() } }
+    });
+    await import("./contentScript");
+    await flushContentScriptAsyncWork();
+    const heartbeat = heartbeatMessages(sendMessage).at(-1) as ContentScriptHeartbeatMessage | undefined;
+    const callsBefore = sendMessage.mock.calls.length;
+    const readsBefore = getStorage.mock.calls.length;
+    const sendResponse = vi.fn();
+
+    expect(listener?.({ type: "linuxdoFriends.getPageStatus" }, {}, sendResponse)).toBe(true);
+    await Promise.resolve();
+
+    expect(sendResponse).toHaveBeenCalledWith({
+      ok: true,
+      page: {
+        url: location.href,
+        title: document.title,
+        status: heartbeat?.status,
+        hasLauncher: Boolean(document.getElementById("linuxdo-friends-launcher"))
+      }
+    });
+    expect(heartbeat?.status).toBe(status);
+    expect(sendMessage).toHaveBeenCalledTimes(callsBefore);
+    expect(getStorage).toHaveBeenCalledTimes(readsBefore);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("keeps the page heartbeat ready for an embedded Turnstile response field", async () => {
     document.title = "LINUX DO - 新的理想型社区";
     document.body.innerHTML = `
@@ -1742,11 +1800,21 @@ describe("content script friend markers", () => {
     await Promise.resolve();
 
     const panel = document.getElementById("linuxdo-friends-user-menu-panel");
+    const overlayHost = document.getElementById("linuxdo-friends-user-menu-overlay-host");
+    const overlayRoot = overlayHost?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-overlay-root");
     const nativePanel = document.querySelector<HTMLElement>(".quick-access-panel");
     const pageStyle = document.getElementById("linuxdo-friends-page-style")?.textContent ?? "";
     const menuRoot = panel?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-menu-root");
+    const menu = document.querySelector<HTMLElement>(".user-menu");
     expect(menuRoot).toBeTruthy();
     expect(menuRoot?.dataset.linuxdoFriendsTheme).toBe("light");
+    expect(overlayHost?.parentElement).toBe(menu);
+    expect(document.querySelector(".panel-body-contents")?.contains(overlayHost ?? null)).toBe(false);
+    expect(overlayHost?.style.position).toBe("fixed");
+    expect(overlayHost?.style.pointerEvents).toBe("none");
+    expect(overlayRoot?.classList.contains("linuxdo-friends-menu-root")).toBe(true);
+    expect(overlayRoot?.dataset.linuxdoFriendsTheme).toBe("light");
+    expect(overlayHost?.shadowRoot?.querySelector("style")?.textContent).toContain(".linuxdo-friends-overlay-root > *");
     expect(panel?.shadowRoot?.querySelector("style")?.textContent).toContain(".linuxdo-friends-menu-root .modal-backdrop");
     expect(panel?.shadowRoot?.querySelector("style")?.textContent).toContain("position: absolute");
     expect(panel?.shadowRoot?.querySelector("style")?.textContent).toContain("overflow-y: auto");
@@ -1763,6 +1831,66 @@ describe("content script friend markers", () => {
     expect(nativePanel?.style.display).toBe("none");
     expect(tab?.className).toContain("active");
     expect(document.getElementById("user-menu-button-all-notifications")?.className).not.toContain("active");
+  });
+
+  it("keeps in-page overlay events inside the native user menu and removes the overlay on close", async () => {
+    document.body.innerHTML = `
+      <div class="user-menu revamped menu-panel">
+        <div class="panel-body">
+          <div class="panel-body-contents">
+            <div class="menu-tabs-container" role="tablist">
+              <div class="top-tabs tabs-list">
+                <button id="user-menu-button-all-notifications" class="btn user-menu-tab active" role="tab" aria-selected="true">native</button>
+              </div>
+            </div>
+            <div class="quick-access-panel">native notifications</div>
+          </div>
+        </div>
+      </div>
+    `;
+    vi.stubGlobal("chrome", {
+      runtime: {
+        sendMessage: vi.fn(async () => ({ ok: true, data: defaultAppState })),
+        onMessage: {
+          addListener: vi.fn()
+        }
+      },
+      storage: {
+        local: createMockLocalStorage(),
+        onChanged: {
+          addListener: vi.fn()
+        }
+      }
+    });
+
+    const { enhanceUserMenu } = await import("./contentScript");
+    enhanceUserMenu();
+    document.getElementById("linuxdo-friends-user-menu-tab")?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const menu = document.querySelector<HTMLElement>(".user-menu");
+    const overlayRoot = document
+      .getElementById("linuxdo-friends-user-menu-overlay-host")
+      ?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-overlay-root");
+    const overlayChild = document.createElement("button");
+    overlayChild.textContent = "portal action";
+    overlayRoot?.append(overlayChild);
+    const paths: EventTarget[][] = [];
+    menu?.addEventListener("pointerdown", (event) => paths.push(event.composedPath()), true);
+
+    overlayChild.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, composed: true }));
+
+    expect(paths).toHaveLength(1);
+    expect(paths[0]).toContain(overlayChild);
+    expect(paths[0]).toContain(document.getElementById("linuxdo-friends-user-menu-overlay-host"));
+    expect(paths[0]).toContain(menu);
+
+    document.getElementById("user-menu-button-all-notifications")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    expect(document.getElementById("linuxdo-friends-user-menu-panel")).toBeNull();
+    expect(document.getElementById("linuxdo-friends-user-menu-overlay-host")).toBeNull();
+    expect(document.querySelector<HTMLElement>(".quick-access-panel")?.style.display).toBe("");
   });
 
   it("updates the mounted in-page app theme when the page theme syncs", async () => {
@@ -1804,12 +1932,17 @@ describe("content script friend markers", () => {
     const menuRoot = document
       .getElementById("linuxdo-friends-user-menu-panel")
       ?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-menu-root");
+    const overlayRoot = document
+      .getElementById("linuxdo-friends-user-menu-overlay-host")
+      ?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-overlay-root");
     expect(menuRoot?.dataset.linuxdoFriendsTheme).toBe("light");
+    expect(overlayRoot?.dataset.linuxdoFriendsTheme).toBe("light");
 
     document.documentElement.dataset.theme = "dark";
     syncPageTheme();
 
     expect(menuRoot?.dataset.linuxdoFriendsTheme).toBe("dark");
+    expect(overlayRoot?.dataset.linuxdoFriendsTheme).toBe("dark");
   });
 
   it("adapts the friends tab panel to Discourse narrow slide-in user drawers", async () => {
@@ -2384,6 +2517,49 @@ describe("content script friend markers", () => {
     expect(fetch).toHaveBeenCalledWith("/discourse-boosts/users/misaka7369/boosts-given.json", expect.objectContaining({ credentials: "same-origin" }));
   });
 
+  it("cancels a pending page activity request and ignores a late body without requesting the next type", async () => {
+    const send = await activityMessageHarness();
+    let completeBody!: (body: string) => void;
+    const response = new Response("{}");
+    vi.spyOn(response, "text").mockImplementation(() => new Promise<string>((resolve) => { completeBody = resolve; }));
+    const fetchMock = vi.fn(async () => response);
+    vi.stubGlobal("fetch", fetchMock);
+    const task = send({ type: "linuxdoFriends.extractActivity", username: "neil", requestId: "page-pending" });
+    await vi.waitFor(() => expect(response.text).toHaveBeenCalled());
+    expect(await send({ type: "linuxdoFriends.cancelActivityRequest", requestId: "page-pending" })).toEqual({ ok: true, requestId: "page-pending", cancelled: true });
+    expect(await task).toMatchObject({ ok: false, reason: "cancelled", requestCount: 1, requestId: "page-pending", cancellationSupported: true });
+    expect((fetchMock.mock.calls as unknown as Array<[string, RequestInit]>)[0][1].signal?.aborted).toBe(true);
+    completeBody(JSON.stringify({ user_actions: [] }));
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains cancellation delivered before a page request arrives", async () => {
+    const send = await activityMessageHarness();
+    vi.stubGlobal("fetch", vi.fn());
+    await send({ type: "linuxdoFriends.cancelActivityRequest", requestId: "early-stop" });
+    expect(await send({ type: "linuxdoFriends.extractActivity", username: "neil", requestId: "early-stop" })).toMatchObject({
+      ok: false, reason: "cancelled", requestCount: 0, cancellationSupported: true
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ user_actions: [] }))));
+    expect(await send({ type: "linuxdoFriends.extractActivity", username: "neil", kind: "reply", requestId: "new-run" })).toMatchObject({
+      ok: true, requestCount: 1, cancellationSupported: true
+    });
+  });
+
+  it("times out page activity body reads after 30 seconds and reports the attempted request", async () => {
+    const send = await activityMessageHarness();
+    vi.useFakeTimers();
+    const response = new Response("{}");
+    vi.spyOn(response, "text").mockImplementation(() => new Promise(() => undefined));
+    vi.stubGlobal("fetch", vi.fn(async () => response));
+    const task = send({ type: "linuxdoFriends.extractActivity", username: "neil", requestId: "timeout" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await task).toMatchObject({ ok: false, reason: "timeout", requestCount: 1, cancellationSupported: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects activity step paths that are not relative linux.do json paths", async () => {
     let listener: ((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean) | null = null;
     vi.stubGlobal("chrome", {
@@ -2432,19 +2608,21 @@ describe("content script friend markers", () => {
           acting_username: "Misaka7369",
           acting_name: "星",
           acting_avatar_template: "/user_avatar/linux.do/misaka7369/{size}/1.png",
-          title: "一个主题",
-          excerpt: "<p>hello&nbsp;topic</p>"
+          title: '一个主题 <img alt=":+1:">',
+          excerpt: '<p>hello&nbsp;topic <img class="emoji" title="&#58;中文_表情&#58;"></p>'
         }
       ]
     };
+    const replyPayload = { user_actions: [{ action_type: 5, title: "回复主题", topic_id: 99, post_id: 102, excerpt: '<img alt=":hugs:"><img alt=":+1:">' }] };
+    const likePayload = { user_actions: [{ action_type: 1, title: '点赞<img alt=":heart:">', topic_id: 99, post_id: 103, excerpt: '<img alt="ordinary photo"><img alt=":hugs:">' }] };
     const boostsPayload = {
       boosts: [
         {
           id: 43,
-          raw: "<p>boost text</p>",
+          cooked: '<p><img alt=":hugs:"></p>',
           created_at: "2026-06-27T00:00:02.000Z",
           user: { username: "Misaka7369", name: "星", avatar_template: "/user_avatar/linux.do/misaka7369/{size}/1.png" },
-          post: { topic_title: "一个 boost", id: 43, username: "lafish", excerpt: "<strong>boosted</strong>" }
+          post: { topic_title: '一个 boost <img alt=":heart:">', id: 43, username: "lafish", excerpt: '<strong>boosted</strong><img class="emoji" alt="hugs">' }
         }
       ]
     };
@@ -2453,7 +2631,7 @@ describe("content script friend markers", () => {
         id: 44,
         created_at: "2026-06-27T00:00:01.000Z",
         user: { username: "Misaka7369", name: "星", avatar_template: "/user_avatar/linux.do/misaka7369/{size}/1.png" },
-        post: { topic_title: "一个 reaction", id: 44, username: "lafish", excerpt: "reacted" },
+        post: { topic: { fancy_title: '一个 reaction <img alt=":heart:">' }, id: 44, username: "lafish", excerpt: '<img alt=":hugs:">' },
         reaction: { reaction_value: "hugs" }
       }
     ];
@@ -2477,10 +2655,10 @@ describe("content script friend markers", () => {
       vi
         .fn()
         .mockResolvedValueOnce(new Response(JSON.stringify(userActionsPayload), { status: 200 }))
-        .mockResolvedValueOnce(new Response(JSON.stringify(userActionsPayload), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(replyPayload), { status: 200 }))
         .mockResolvedValueOnce(new Response(JSON.stringify(boostsPayload), { status: 200 }))
         .mockResolvedValueOnce(new Response(JSON.stringify(reactionsPayload), { status: 200 }))
-        .mockResolvedValueOnce(new Response(JSON.stringify({ user_actions: [] }), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify(likePayload), { status: 200 }))
     );
 
     await import("./contentScript");
@@ -2490,7 +2668,7 @@ describe("content script friend markers", () => {
       });
     });
     const direct = normalizeFriendActivity("Misaka7369", {
-      userActions: extractUserActions(userActionsPayload),
+      userActions: [...extractUserActions(userActionsPayload), ...extractUserActions(replyPayload), ...extractUserActions(likePayload)],
       boosts: extractBoosts(boostsPayload),
       reactions: extractReactions(reactionsPayload)
     });
@@ -2499,6 +2677,9 @@ describe("content script friend markers", () => {
     expect(response.activity.items).toEqual(direct.items);
     expect(response.activity.lastPostAt).toEqual(direct.lastPostAt);
     expect(response.activity.coarseStatus).toEqual(direct.coarseStatus);
+    expect(new Set(response.activity.items.map((item) => item.kind))).toEqual(new Set(["topic", "reply", "like", "boost", "reaction"]));
+    expect(response.activity.items.every((item) => Boolean(item.displayText))).toBe(true);
+    expect(response.activity.items.find((item) => item.kind === "boost")).toMatchObject({ boostText: undefined, displayText: { boostText: ":hugs:" } });
   });
 
   it("accepts user activity JSON whose excerpt quotes a Cloudflare challenge page", async () => {
@@ -2773,4 +2954,19 @@ function postFriendNoteTexts() {
   return Array.from(document.querySelectorAll<HTMLElement>(".linuxdo-friends-post-note")).map(
     (host) => postFriendNotePreview(host)?.textContent ?? ""
   );
+}
+
+async function activityMessageHarness() {
+  let listener!: (message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean;
+  vi.stubGlobal("chrome", {
+    runtime: {
+      sendMessage: vi.fn(async () => ({ ok: true, data: defaultAppState })),
+      onMessage: { addListener: vi.fn((callback) => { listener = callback; }) }
+    },
+    storage: { onChanged: { addListener: vi.fn() } }
+  });
+  await import("./contentScript");
+  return (message: unknown) => new Promise<unknown>((resolve, reject) => {
+    if (!listener(message, {}, resolve)) reject(new Error("Message not accepted"));
+  });
 }

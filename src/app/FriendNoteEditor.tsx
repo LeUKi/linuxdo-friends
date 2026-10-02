@@ -3,6 +3,8 @@ import { Pencil, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { friendNoteLength, MAX_FRIEND_NOTE_LENGTH, normalizeFriendNoteInput } from "../domain/friendNote";
 import type { Username } from "../shared/types";
+import { OverlayPortal, OverlayScope, useAnchoredLayer } from "./FloatingLayer";
+import { useModalKeyboardFocus } from "./useModalKeyboardFocus";
 
 export type FriendNoteSurface = "side-panel" | "settings" | "user-card" | "profile" | "post";
 
@@ -28,78 +30,68 @@ function useFriendNoteTooltip<T extends HTMLElement>({
   tooltipPortalTarget?: Element | DocumentFragment;
   triggerRef: React.RefObject<T | null>;
 }) {
-  const tooltipRef = useRef<HTMLSpanElement>(null);
-  const tooltipId = useId();
   const [visible, setVisible] = useState(false);
-  const [position, setPosition] = useState<TooltipPosition>({ left: 12, top: 12, placement: "top" });
   const hide = useCallback(() => setVisible(false), []);
   const show = useCallback(() => setVisible(true), []);
+  const handleTriggerKeyDown = useCallback((event: React.KeyboardEvent) => {
+    if (!visible || !enabled || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setVisible(false);
+  }, [enabled, visible]);
   const toggle = useCallback(() => setVisible((current) => !current), []);
   const tooltipVisible = visible && enabled;
-
-  const placeTooltip = useCallback(() => {
-    const trigger = triggerRef.current;
-    const tooltip = tooltipRef.current;
-    if (!trigger || !tooltip) return;
-    setPosition(
-      friendNoteTooltipPosition(
-        trigger.getBoundingClientRect(),
-        { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
-        { width: window.innerWidth, height: window.innerHeight }
-      )
-    );
-  }, [triggerRef]);
-
-  useLayoutEffect(() => {
-    if (tooltipVisible) placeTooltip();
-  }, [note, placeTooltip, tooltipVisible]);
+  const layer = useAnchoredLayer({
+    open: tooltipVisible,
+    onOpenChange: setVisible,
+    placement: "top",
+    gap: 8,
+    maxWidth: 320,
+    manageFocus: false,
+    portalTarget: tooltipPortalTarget
+  });
+  const setTrigger = useCallback(
+    (node: T | null) => {
+      triggerRef.current = node;
+      layer.refs.setReference(node);
+    },
+    [layer.refs, triggerRef]
+  );
 
   useEffect(() => {
     if (!enabled) setVisible(false);
   }, [enabled, note]);
 
   useEffect(() => {
-    if (!tooltipVisible) return undefined;
-    function dismiss(event: Event) {
-      if (event instanceof KeyboardEvent && event.key !== "Escape") return;
-      if (event.type === "pointerdown" && eventHappenedInside(event, triggerRef.current)) return;
+    function hideAll() {
       setVisible(false);
     }
-    window.addEventListener("resize", placeTooltip);
-    window.addEventListener("scroll", placeTooltip, true);
-    document.addEventListener("pointerdown", dismiss, true);
-    document.addEventListener("keydown", dismiss, true);
-    return () => {
-      window.removeEventListener("resize", placeTooltip);
-      window.removeEventListener("scroll", placeTooltip, true);
-      document.removeEventListener("pointerdown", dismiss, true);
-      document.removeEventListener("keydown", dismiss, true);
-    };
-  }, [placeTooltip, tooltipVisible, triggerRef]);
+    document.addEventListener("friend-note:hide-tooltips", hideAll);
+    return () => document.removeEventListener("friend-note:hide-tooltips", hideAll);
+  }, []);
 
-  const root = triggerRef.current?.getRootNode();
-  const portalTarget = tooltipPortalTarget ?? (typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot ? root : document.body);
 
   return {
+    handleTriggerKeyDown,
     hide,
+    setTrigger,
     show,
     toggle,
-    tooltipId,
+    tooltipId: layer.id,
     visible: tooltipVisible,
     tooltip:
-      tooltipVisible && portalTarget
+      tooltipVisible && layer.portalTarget
         ? createPortal(
             <span
               className="friend-note-tooltip"
-              data-placement={position.placement}
-              id={tooltipId}
-              ref={tooltipRef}
+              id={layer.id}
+              ref={layer.refs.setFloating}
               role="tooltip"
-              style={{ left: position.left, top: position.top }}
+              style={{ ...layer.floatingStyles, pointerEvents: "none", overflow: "visible" }}
             >
               {note}
             </span>,
-            portalTarget
+            layer.portalTarget
           )
         : null
   };
@@ -169,12 +161,13 @@ export function FriendNotePreview({
     <>
       <span
         className={`friend-note-preview friend-note-preview-${surface}${className ? ` ${className}` : ""}`}
-        ref={triggerRef}
+        ref={tooltip.setTrigger}
         tabIndex={overflowing ? 0 : undefined}
         aria-describedby={tooltip.visible ? tooltip.tooltipId : undefined}
         onBlur={tooltip.hide}
         onClick={togglePreview}
         onFocus={showIfOverflowing}
+        onKeyDown={tooltip.handleTriggerKeyDown}
         onMouseEnter={showIfOverflowing}
         onMouseLeave={tooltip.hide}
       >
@@ -222,13 +215,14 @@ export function FriendNoteEditButton({
       <button
         className={`${className} ${hasNote ? "has-note" : "is-empty"}`}
         type="button"
-        ref={triggerRef}
+        ref={tooltip.setTrigger}
         onClick={(event) => {
           tooltip.hide();
           onClick(event);
         }}
         onBlur={tooltip.hide}
         onFocus={tooltipEnabled ? tooltip.show : undefined}
+        onKeyDown={tooltip.handleTriggerKeyDown}
         onMouseEnter={tooltipEnabled ? tooltip.show : undefined}
         onMouseLeave={tooltip.hide}
         disabled={disabled}
@@ -243,22 +237,17 @@ export function FriendNoteEditButton({
   );
 }
 
-function eventHappenedInside(event: Event, element: HTMLElement | null): boolean {
-  if (!element) return false;
-  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-  if (path.includes(element)) return true;
-  return event.target instanceof Node && element.contains(event.target);
-}
-
 export function FriendNoteDialog({
   initialNote,
   onClose,
   onSave,
+  restoreFocusRef,
   username
 }: {
   initialNote: string;
   onClose: () => void;
   onSave: (note: string) => Promise<FriendNoteSaveResult>;
+  restoreFocusRef?: React.RefObject<HTMLElement | null>;
   username: Username;
 }) {
   const inputId = useId();
@@ -266,6 +255,12 @@ export function FriendNoteDialog({
   const [draft, setDraft] = useState(initialNote);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const setDialogRef = useModalKeyboardFocus({
+    initialFocusSelector: "input",
+    onKeyboardClose: onClose,
+    open: !saving,
+    restoreFocusRef
+  });
   const normalized = normalizeFriendNoteInput(draft);
   const length = friendNoteLength(normalized);
   const overLimit = length > MAX_FRIEND_NOTE_LENGTH;
@@ -276,12 +271,8 @@ export function FriendNoteDialog({
   }, [initialNote, username]);
 
   useEffect(() => {
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !saving) onClose();
-    }
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [onClose, saving]);
+    document.dispatchEvent(new Event("friend-note:hide-tooltips"));
+  }, []);
 
   async function save() {
     if (saving || overLimit) return;
@@ -297,24 +288,27 @@ export function FriendNoteDialog({
   }
 
   return (
-    <div className="modal-backdrop friend-note-backdrop" role="presentation" onClick={() => !saving && onClose()}>
+    <OverlayPortal>
+      <div className="modal-backdrop friend-note-backdrop" role="presentation" onClick={() => !saving && onClose()}>
       <section
         className="modal friend-note-modal"
+        ref={setDialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${inputId}-title`}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="modal-head">
-          <div>
-            <h2 id={`${inputId}-title`}>编辑备注</h2>
-            <p className="friend-note-dialog-user">@{username}</p>
+        <OverlayScope className="modal-overlay-host">
+          <div className="modal-head">
+            <div>
+              <h2 id={`${inputId}-title`}>编辑备注</h2>
+              <p className="friend-note-dialog-user">@{username}</p>
+            </div>
+            <button className="icon-button" type="button" disabled={saving} onClick={onClose} aria-label="关闭备注编辑">
+              <X size={16} aria-hidden="true" />
+            </button>
           </div>
-          <button className="icon-button" type="button" disabled={saving} onClick={onClose} aria-label="关闭备注编辑">
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
-        <label className="friend-note-field" htmlFor={inputId}>
+          <label className="friend-note-field" htmlFor={inputId}>
           <span>备注</span>
           <input
             id={inputId}
@@ -339,15 +333,17 @@ export function FriendNoteDialog({
           <span>留空保存即可清除</span>
         </div>
         {error ? <p className="friend-note-dialog-error" role="alert">{error}</p> : null}
-        <div className="friend-note-dialog-actions">
-          <button className="primary-action" type="button" disabled={saving || overLimit} onClick={() => void save()}>
-            {saving ? "保存中" : "保存"}
-          </button>
-          <button className="small-action" type="button" disabled={saving} onClick={onClose}>
-            取消
-          </button>
-        </div>
+          <div className="friend-note-dialog-actions">
+            <button className="primary-action" type="button" disabled={saving || overLimit} onClick={() => void save()}>
+              {saving ? "保存中" : "保存"}
+            </button>
+            <button className="small-action" type="button" disabled={saving} onClick={onClose}>
+              取消
+            </button>
+          </div>
+        </OverlayScope>
       </section>
-    </div>
+      </div>
+    </OverlayPortal>
   );
 }

@@ -1,7 +1,8 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useAnchoredLayer } from "./FloatingLayer";
 import { ChevronDown } from "lucide-react";
 import type { ActivityKindFilter } from "../shared/types";
-import { eventHappenedInside } from "./activityLinks";
 
 export type FilterOption<T extends string> = {
   value: T;
@@ -36,40 +37,21 @@ export function FilterPopover<T extends string>({
   variant: "kind" | "user";
   value: T;
 }) {
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const layer = useAnchoredLayer({ open, onOpenChange, placement: variant === "user" ? "bottom-end" : "bottom-start", minWidth: variant === "user" ? 220 : 200, maxWidth: 320, maxHeight: variant === "user" ? 460 : 320 });
   const normalizedQuery = query.trim().toLowerCase();
   const selected = options.find((option) => option.value === value) ?? options[0];
   const filtered = normalizedQuery ? options.filter((option) => optionSearchText(option).includes(normalizedQuery)) : options;
 
-  useEffect(() => {
-    if (!open) return;
-    function handlePointerDown(event: PointerEvent) {
-      if (popoverRef.current && !eventHappenedInside(event, popoverRef.current)) {
-        onOpenChange(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onOpenChange(false);
-      }
-    }
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onOpenChange, open]);
 
   return (
-    <div className={`filter-popover filter-popover-${variant}`} ref={popoverRef}>
+    <div className={`filter-popover filter-popover-${variant}`}>
       <span>{label}</span>
-      <button className="filter-popover-trigger" type="button" onClick={() => onOpenChange(!open)} aria-expanded={open}>
+      <button className="filter-popover-trigger" ref={layer.refs.setReference} type="button" onClick={() => onOpenChange(!open)} aria-expanded={open} aria-controls={open ? layer.id : undefined} aria-haspopup="dialog">
         <span className="filter-popover-value">{selectedContent ?? optionContent(selected)}</span>
         <ChevronDown className="filter-popover-arrow" size={15} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className="filter-popover-menu">
+      {open && layer.portalTarget ? createPortal(
+        <div className={`filter-popover-menu filter-popover-menu-${variant}`} role="dialog" aria-label={`选择${label}`} id={layer.id} ref={layer.refs.setFloating} style={layer.floatingStyles}>
           <input value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder={`搜索${label}`} />
           {filtered.map((option) => (
             <button
@@ -84,7 +66,7 @@ export function FilterPopover<T extends string>({
               {optionContent(option)}
             </button>
           ))}
-        </div>
+        </div>, layer.portalTarget
       ) : null}
     </div>
   );

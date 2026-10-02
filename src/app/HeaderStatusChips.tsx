@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useAnchoredLayer } from "./FloatingLayer";
 import { ChartColumn, Check, Cloud, LoaderCircle, PanelRightOpen, RefreshCw, Settings } from "lucide-react";
-import { isFreshReadyPageScriptHeartbeat } from "../shared/pageScriptStatus";
+import { isFreshPageScriptHeartbeat, isFreshReadyPageScriptHeartbeat } from "../shared/pageScriptStatus";
 import type { CloudArchiveLocalStateResult, PageScriptHeartbeat, PageScriptStatusSnapshot, Username } from "../shared/types";
-import { eventHappenedInside } from "./activityLinks";
 
 export function PageScriptStatusBadge({
   status,
@@ -16,30 +17,10 @@ export function PageScriptStatusBadge({
   onRepairPageScript: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const layer = useAnchoredLayer({ open, onOpenChange: setOpen, minWidth: 240, maxWidth: 320 });
   const label = pageScriptStatusLabel(status);
   const connected = status.status === "connected";
   const readyHeartbeats = connected && open ? readyPageScriptHeartbeats(status) : [];
-
-  useEffect(() => {
-    if (!open) return;
-    function handlePointerDown(event: PointerEvent) {
-      if (rootRef.current && !eventHappenedInside(event, rootRef.current)) {
-        setOpen(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
 
   useEffect(() => {
     if (!connected) {
@@ -52,8 +33,13 @@ export function PageScriptStatusBadge({
       setOpen((current) => !current);
       return;
     }
-    if (status.status === "stale") {
+    if (status.status === "stale" || status.status === "missing") {
       onRepairPageScript();
+      return;
+    }
+    const challengedPage = status.heartbeats.find((entry) => entry.status === "challenge" && isFreshPageScriptHeartbeat(entry));
+    if (challengedPage) {
+      onActivateTab(challengedPage.tabId);
       return;
     }
     onOpenLinuxDoHome();
@@ -65,8 +51,9 @@ export function PageScriptStatusBadge({
   }
 
   return (
-    <div className="page-script-status-control" ref={rootRef}>
+    <div className="page-script-status-control">
       <button
+        ref={layer.refs.setReference}
         className={`page-script-badge page-script-${status.status}`}
         type="button"
         onClick={handleStatusClick}
@@ -74,12 +61,13 @@ export function PageScriptStatusBadge({
         aria-label={pageScriptStatusAriaLabel(status)}
         aria-haspopup={connected ? "menu" : undefined}
         aria-expanded={connected ? open : undefined}
+        aria-controls={open ? layer.id : undefined}
       >
         <span className="page-script-badge-dot" aria-hidden="true" />
         <span className="page-script-badge-label">{label}</span>
       </button>
-      {connected && open ? (
-        <div className="page-script-popover" role="menu" aria-label="已连接的 linux.do 页面">
+      {connected && open && layer.portalTarget ? createPortal(
+        <div id={layer.id} ref={layer.refs.setFloating} style={layer.floatingStyles} className="page-script-popover" role="menu" aria-label="已连接的 linux.do 页面">
           {readyHeartbeats.length > 0 ? (
             readyHeartbeats.map((entry) => {
               const selected = entry.tabId === status.selectedTabId;
@@ -103,7 +91,7 @@ export function PageScriptStatusBadge({
           ) : (
             <span className="page-script-tab-empty">暂无可切换页面</span>
           )}
-        </div>
+        </div>, layer.portalTarget
       ) : null}
     </div>
   );
@@ -204,16 +192,17 @@ function pageScriptStatusLabel(status: PageScriptStatusSnapshot) {
 function pageScriptStatusTitle(status: PageScriptStatusSnapshot) {
   const latest = status.heartbeats[0];
   if (status.status === "connected") return "查看并切换已连接的 linux.do 页面。";
-  if (status.status === "stale") return "页面脚本没有响应，点击切换并刷新 linux.do 页面。";
+  if (status.status === "stale") return "页面心跳已过期，点击检查并恢复连接；脚本失效时刷新页面。";
   if (status.status === "challenge") return "页面需要浏览器验证，点击切换或打开 linux.do。";
-  if (!latest) return "还没有 linux.do 页面脚本心跳，点击打开 linux.do。";
+  if (!latest) return "尚未收到页面心跳，点击检查并恢复连接；没有页面时打开 linux.do。";
   return `最近页面：${latest.title || latest.url}`;
 }
 
 function pageScriptStatusAriaLabel(status: PageScriptStatusSnapshot) {
   const label = pageScriptStatusLabel(status);
   if (status.status === "connected") return `页面连接状态：${label}。点击查看已连接页面。`;
-  if (status.status === "stale") return `页面连接状态：${label}。点击刷新 linux.do 页面。`;
+  if (status.status === "stale" || status.status === "missing") return `页面连接状态：${label}。点击检查并恢复页面连接。`;
+  if (status.status === "challenge") return `页面连接状态：${label}。点击切换到验证页面。`;
   return `页面连接状态：${label}。点击打开 linux.do。`;
 }
 
@@ -235,7 +224,7 @@ export function repairActionForStatus(
   onOpenOptions?: () => void
 ) {
   if (status.includes("未加载佬朋友脚本") || status.includes("没有响应")) {
-    return { label: "一键刷新页面", onClick: onRepairPageScript };
+    return { label: "恢复页面连接", onClick: onRepairPageScript };
   }
   if (status.includes("浏览器验证") || status.includes("请打开一个 linux.do 页面")) {
     return { label: "打开 linux.do", onClick: onOpenLinuxDoHome };

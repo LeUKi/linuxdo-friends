@@ -15,11 +15,13 @@ export type LaoFindsNotificationSource = "manual" | "timed";
 export async function sendTelegramMessage(
   token: string,
   chatId: string,
-  text: string
+  text: string,
+  signal?: AbortSignal
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const response = await fetch(`${TELEGRAM_API_BASE}/bot${token}/sendMessage`, {
       method: "POST",
+      ...(signal ? { signal } : {}),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, text, parse_mode: "MarkdownV2", disable_web_page_preview: true })
     });
@@ -37,17 +39,20 @@ export async function sendLaoFindsTelegramNotifications({
   botToken,
   chatId,
   items,
-  source
+  source,
+  signal
 }: {
   botToken?: string;
   chatId?: string;
   items: LaoFindsItem[];
   source: LaoFindsNotificationSource;
+  signal?: AbortSignal;
 }): Promise<void> {
   if (!botToken || !chatId || items.length === 0) return;
   const batches = buildLaoFindsTelegramMessageBatches(items, source);
   for (const text of batches) {
-    await sendTelegramMessage(botToken, chatId, text);
+    if (signal?.aborted) return;
+    await sendTelegramMessage(botToken, chatId, text, signal);
   }
 }
 

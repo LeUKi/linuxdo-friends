@@ -19,7 +19,7 @@ export interface TimedActivityRefreshSession {
   lastFailureAt?: string;
   lastScopeMode?: TimedActivityRefreshScopeMode;
   nextDueAt?: string;
-  pausedReason?: Extract<RefreshFailureReason, "challenge" | "blocked" | "rate_limited" | "unavailable" | "network_error">;
+  pausedReason?: Extract<RefreshFailureReason, "challenge" | "blocked" | "rate_limited" | "unavailable" | "network_error" | "timeout">;
   pausedMessage?: string;
   pendingDue?: boolean;
   activeRunId?: string;
@@ -67,17 +67,24 @@ export async function loadTimedActivityRefreshSessionState(
   return normalizeTimedActivityRefreshStorageRecord(result, now);
 }
 
-export async function patchTimedActivityRefreshSessionState(
+let configPatchTail: Promise<unknown> = Promise.resolve();
+
+export function patchTimedActivityRefreshSessionState(
   patch: TimedActivityRefreshSessionPatch,
   storage: SessionStorageLike | null = getChromeSessionStorage(),
   now = Date.now()
 ): Promise<TimedActivityRefreshSession> {
-  const current = await loadTimedActivityRefreshSessionState(storage, now);
-  const timestamp = new Date(now).toISOString();
-  const next = normalizeTimedActivityRefreshSession({ ...current, ...patch, updatedAt: timestamp }, now);
-  await writeConfigOrFallback(next, storage);
-  if (!next.controllerSurfaceId) await removeStorageKey(TIMED_ACTIVITY_CONTROLLER_STORAGE_KEY, storage);
-  return next;
+  if (Object.keys(patch).length === 0) return loadTimedActivityRefreshSessionState(storage, now);
+  const operation = configPatchTail.then(async () => {
+    const current = await loadTimedActivityRefreshSessionState(storage, now);
+    const timestamp = new Date(now).toISOString();
+    const next = normalizeTimedActivityRefreshSession({ ...current, ...patch, updatedAt: timestamp }, now);
+    await writeConfigOrFallback(next, storage);
+    if (!next.controllerSurfaceId) await removeStorageKey(TIMED_ACTIVITY_CONTROLLER_STORAGE_KEY, storage);
+    return next;
+  });
+  configPatchTail = operation.catch(() => undefined);
+  return operation;
 }
 
 export async function invalidateTimedActivityNoTargetSessionState(
@@ -361,7 +368,7 @@ function getChromeSessionStorage(): SessionStorageLike | null {
 }
 
 function isPausedReason(value: unknown): value is TimedActivityRefreshSession["pausedReason"] {
-  return value === "challenge" || value === "blocked" || value === "rate_limited" || value === "unavailable" || value === "network_error";
+  return value === "challenge" || value === "blocked" || value === "rate_limited" || value === "unavailable" || value === "network_error" || value === "timeout";
 }
 
 function nowIso() {

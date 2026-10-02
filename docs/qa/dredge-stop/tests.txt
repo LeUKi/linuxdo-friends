@@ -1,0 +1,90 @@
+
+> linuxdo-friends@1.5.2 test
+> vitest run && node --test scripts/*.test.mjs
+
+
+ RUN  v4.1.9 /Users/lafish/Documents/ld-friends
+
+
+ Test Files  95 passed (95)
+      Tests  1413 passed (1413)
+   Start at  22:54:54
+   Duration  24.94s (transform 7.77s, setup 0ms, import 18.88s, tests 48.02s, environment 88.02s)
+
+TAP version 13
+# Subtest: generated manifests
+    # Subtest: keeps Chrome on MV3 service worker and side_panel
+    ok 1 - keeps Chrome on MV3 service worker and side_panel
+      ---
+      duration_ms: 2.79275
+      type: 'test'
+      ...
+    # Subtest: keeps Firefox on module background scripts and sidebar_action
+    ok 2 - keeps Firefox on module background scripts and sidebar_action
+      ---
+      duration_ms: 0.458709
+      type: 'test'
+      ...
+    # Subtest: declares the approved Firefox optional data collection categories only
+    ok 3 - declares the approved Firefox optional data collection categories only
+      ---
+      duration_ms: 0.346542
+      type: 'test'
+      ...
+    1..3
+ok 1 - generated manifests
+  ---
+  duration_ms: 4.343125
+  type: 'suite'
+  ...
+# Subtest: normalizes protocol-relative URLs, Unicode and versioned queries without dropping version
+ok 2 - normalizes protocol-relative URLs, Unicode and versioned queries without dropping version
+  ---
+  duration_ms: 0.742458
+  type: 'test'
+  ...
+# Subtest: deduplicates exact catalog duplicates but refuses conflicting name mappings
+ok 3 - deduplicates exact catalog duplicates but refuses conflicting name mappings
+  ---
+  duration_ms: 0.495292
+  type: 'test'
+  ...
+# Subtest: validates actual PNG chunks, CRC, dimensions and complete file ending
+ok 4 - validates actual PNG chunks, CRC, dimensions and complete file ending
+  ---
+  duration_ms: 2.478708
+  type: 'test'
+  ...
+# Subtest: pixel proof accepts recompressed PNG bytes but detects changed pixels
+ok 5 - pixel proof accepts recompressed PNG bytes but detects changed pixels
+  ---
+  duration_ms: 2.267208
+  type: 'test'
+  ...
+# Subtest: offline bundle validation permits content-addressed files shared by multiple names
+ok 6 - offline bundle validation permits content-addressed files shared by multiple names
+  ---
+  duration_ms: 7.4455
+  type: 'test'
+  ...
+# Subtest: offline validation rejects absent coverage and version URI mismatch
+ok 7 - offline validation rejects absent coverage and version URI mismatch
+  ---
+  duration_ms: 4.169125
+  type: 'test'
+  ...
+# Subtest: offline validation rejects file corruption, source/sample mismatch and unindexed images
+ok 8 - offline validation rejects file corruption, source/sample mismatch and unindexed images
+  ---
+  duration_ms: 5.291291
+  type: 'test'
+  ...
+1..8
+# tests 10
+# suites 1
+# pass 10
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 85.344625

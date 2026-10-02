@@ -9,8 +9,8 @@ import {
   kindLabelText,
   normalizeActivityRefreshScope
 } from "./activityRefresh";
-import { normalizeDredgeRules } from "./laoFinds";
-import type { AppState, FriendUser, DredgeRule } from "../shared/types";
+import { normalizeDredgeRule, normalizeDredgeRules } from "./laoFinds";
+import type { AppState, FriendUser, DredgeRule, LegacyDredgeRule } from "../shared/types";
 
 function friend(username: string, activityKinds: FriendUser["activityKinds"]): FriendUser {
   return {
@@ -24,8 +24,8 @@ function friend(username: string, activityKinds: FriendUser["activityKinds"]): F
   };
 }
 
-function rule(patch: Partial<DredgeRule>): DredgeRule {
-  return {
+function rule(patch: Partial<LegacyDredgeRule>): DredgeRule {
+  return normalizeDredgeRule({
     schemaVersion: 2,
     id: patch.id ?? "rule-1",
     name: patch.name ?? "Rule",
@@ -36,7 +36,7 @@ function rule(patch: Partial<DredgeRule>): DredgeRule {
     patterns: patch.patterns ?? [],
     createdAt: "2026-06-30T00:00:00.000Z",
     updatedAt: "2026-06-30T00:00:00.000Z"
-  };
+  });
 }
 
 function state(patch: Partial<AppState>): AppState {
@@ -97,13 +97,13 @@ describe("timed activity refresh scopes", () => {
     expect(scopes).toEqual([{ kind: "topic", usernames: ["neo"] }]);
   });
 
-  it("does not derive timed scopes from legacy or invalid current rules after normalization", () => {
-    const dredgeRules = normalizeDredgeRules([
-      { id: "legacy", name: "Legacy", enabled: true, usernames: "all", kinds: ["topic"], keywords: ["AI"] },
+  it("rejects unsupported and invalid rules before deriving timed scopes", () => {
+    expect(() => normalizeDredgeRules([
+      { id: "legacy", name: "Legacy", enabled: true, usernames: "all", kinds: ["topic"], keywords: ["AI"] }
+    ])).toThrow("版本不支持");
+    expect(() => normalizeDredgeRules([
       { schemaVersion: 2, id: "invalid", name: "Invalid", enabled: true, mode: "allow", usernames: "all", kinds: ["topic"], patterns: ["["] }
-    ]);
-
-    expect(deriveTimedActivityRefreshScopes(state({ friends: { neo: friend("neo", ["topic"]) }, dredgeRules }), "rules")).toEqual([]);
+    ])).toThrow("正则表达式无效");
   });
 
   it("preserves existing single-kind manual scope normalization", () => {

@@ -1,0 +1,542 @@
+{
+  "generatedAt": "2026-10-02T12:06:10.376Z",
+  "sourceSummary": ".omx/feed-virtual-qa/reports/full-matrix-summary-latest.json",
+  "exportedSummary": {
+    "json": "full-matrix-summary-latest.json",
+    "markdown": "full-matrix-summary-latest.md"
+  },
+  "status": "complete",
+  "checksPass": true,
+  "pendingChecks": [],
+  "criteria": {
+    "warmMedianLargeListReductionPercent": 50,
+    "smallListMaxRegressionMs": 5,
+    "smallListMaxRegressionBaselinePercent": 10,
+    "maxMountedLimit": 80,
+    "interpretation": "1000/5000 warm median must be at least 50% faster than baseline; 100-item warm median may regress by at most max(5ms, 10% of baseline); p95 is reported but is not a pass gate; max mounted stays <= 80"
+  },
+  "methodology": {
+    "metricVersion": 2,
+    "browser": "Firefox from source report userAgent",
+    "environmentIdentity": "current and baseline sources must match width, scrollMode, shadow, theme, resourceInstrumentation=false, and userAgent; selectedMatrixSize and matrixPhase may differ because sizes/phases are run as selected slices.",
+    "coldMetric": "iframe append to child frame ready with own mounted cards, 20 samples per feed/finds enter direction",
+    "warmMetric": "tab click to two requestAnimationFrame callbacks, 20 samples per feed/finds direction",
+    "warm5000Protocol": "4 batches x 5 measured pairs after the same warmup, aggregated to 20 samples per direction for both baseline and current",
+    "excluded": "v1 reports, incomplete/OOM partial reports, and superseded pre-RO current reports are not used in calculated performance"
+  },
+  "protocolBySize": {
+    "100": {
+      "current": null,
+      "baseline": null
+    },
+    "1000": {
+      "current": null,
+      "baseline": null
+    },
+    "5000": {
+      "current": {
+        "batches": 4,
+        "roundsPerBatch": 5,
+        "samplesPerDirection": 20
+      },
+      "baseline": {
+        "batches": 4,
+        "roundsPerBatch": 5,
+        "samplesPerDirection": 20
+      }
+    }
+  },
+  "currentMaxMounted": {
+    "100": 17,
+    "1000": 17,
+    "5000": 17
+  },
+  "metadataComparable": true,
+  "metadataComparison": {
+    "comparable": true,
+    "values": {
+      "width": {
+        "current": 1280,
+        "baseline": 1280
+      },
+      "scrollMode": {
+        "current": "inner",
+        "baseline": "inner"
+      },
+      "shadow": {
+        "current": false,
+        "baseline": false
+      },
+      "theme": {
+        "current": "light",
+        "baseline": "light"
+      },
+      "selectedMatrixSize": {
+        "current": 100,
+        "baseline": 100
+      },
+      "matrixPhase": {
+        "current": "all",
+        "baseline": "all"
+      },
+      "resourceInstrumentation": {
+        "current": false,
+        "baseline": false
+      }
+    },
+    "userAgent": {
+      "current": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+      "baseline": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0"
+    }
+  },
+  "sourceMetadata": {
+    "current": {
+      "100": {
+        "cold": {
+          "file": "reports/report-1790942355015.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 100
+        },
+        "warm": {
+          "file": "reports/report-1790942355015.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 100
+        }
+      },
+      "1000": {
+        "cold": {
+          "file": "reports/report-1790942300345.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 1000
+        },
+        "warm": {
+          "file": "reports/report-1790942300345.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 1000
+        }
+      },
+      "5000": {
+        "cold": {
+          "file": "reports/report-1790942400599.json",
+          "files": null,
+          "phase": "cold-complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "cold",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 5000
+        },
+        "warm": {
+          "file": "4 warm batch reports",
+          "files": [
+            "reports/report-1790942494436.json",
+            "reports/report-1790942532230.json",
+            "reports/report-1790942569983.json",
+            "reports/report-1790942607951.json"
+          ],
+          "phase": "warm-complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "warm",
+          "warmBatchProtocol": {
+            "batches": 4,
+            "roundsPerBatch": 5,
+            "samplesPerDirection": 20
+          },
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 5000
+        }
+      }
+    },
+    "baseline": {
+      "100": {
+        "cold": {
+          "file": "reports/report-1790940739691.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 100
+        },
+        "warm": {
+          "file": "reports/report-1790940739691.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 100
+        }
+      },
+      "1000": {
+        "cold": {
+          "file": "reports/report-1790940937395.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 1000
+        },
+        "warm": {
+          "file": "reports/report-1790940937395.json",
+          "files": null,
+          "phase": "complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "all",
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 1000
+        }
+      },
+      "5000": {
+        "cold": {
+          "file": "reports/report-1790938287383.json",
+          "files": null,
+          "phase": "checkpoint",
+          "step": "cold-complete",
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": null,
+          "warmBatchProtocol": null,
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 5000
+        },
+        "warm": {
+          "file": "4 warm batch reports",
+          "files": [
+            "reports/report-1790940145872.json",
+            "reports/report-1790940339003.json",
+            "reports/report-1790940500090.json",
+            "reports/report-1790940662682.json"
+          ],
+          "phase": "warm-complete",
+          "step": null,
+          "rounds": 20,
+          "metricVersion": 2,
+          "matrixPhase": "warm",
+          "warmBatchProtocol": {
+            "batches": 4,
+            "roundsPerBatch": 5,
+            "samplesPerDirection": 20
+          },
+          "metadata": {
+            "width": 1280,
+            "scrollMode": "inner",
+            "shadow": false,
+            "theme": "light",
+            "resourceInstrumentation": false
+          },
+          "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0",
+          "selectedMatrixSize": 5000
+        }
+      }
+    }
+  },
+  "copiedSourceReports": [
+    {
+      "dest": "raw-source-reports/current-100-cold-report-1790942355015.json",
+      "variant": "current",
+      "size": "100",
+      "component": "cold",
+      "source": "reports/report-1790942355015.json"
+    },
+    {
+      "dest": "raw-source-reports/current-100-warm-report-1790942355015.json",
+      "variant": "current",
+      "size": "100",
+      "component": "warm",
+      "source": "reports/report-1790942355015.json"
+    },
+    {
+      "dest": "raw-source-reports/current-1000-cold-report-1790942300345.json",
+      "variant": "current",
+      "size": "1000",
+      "component": "cold",
+      "source": "reports/report-1790942300345.json"
+    },
+    {
+      "dest": "raw-source-reports/current-1000-warm-report-1790942300345.json",
+      "variant": "current",
+      "size": "1000",
+      "component": "warm",
+      "source": "reports/report-1790942300345.json"
+    },
+    {
+      "dest": "raw-source-reports/current-5000-cold-report-1790942400599.json",
+      "variant": "current",
+      "size": "5000",
+      "component": "cold",
+      "source": "reports/report-1790942400599.json"
+    },
+    {
+      "dest": "raw-source-reports/current-5000-warm-report-1790942494436.json",
+      "variant": "current",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790942494436.json"
+    },
+    {
+      "dest": "raw-source-reports/current-5000-warm-report-1790942532230.json",
+      "variant": "current",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790942532230.json"
+    },
+    {
+      "dest": "raw-source-reports/current-5000-warm-report-1790942569983.json",
+      "variant": "current",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790942569983.json"
+    },
+    {
+      "dest": "raw-source-reports/current-5000-warm-report-1790942607951.json",
+      "variant": "current",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790942607951.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-100-cold-report-1790940739691.json",
+      "variant": "baseline",
+      "size": "100",
+      "component": "cold",
+      "source": "reports/report-1790940739691.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-100-warm-report-1790940739691.json",
+      "variant": "baseline",
+      "size": "100",
+      "component": "warm",
+      "source": "reports/report-1790940739691.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-1000-cold-report-1790940937395.json",
+      "variant": "baseline",
+      "size": "1000",
+      "component": "cold",
+      "source": "reports/report-1790940937395.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-1000-warm-report-1790940937395.json",
+      "variant": "baseline",
+      "size": "1000",
+      "component": "warm",
+      "source": "reports/report-1790940937395.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-5000-cold-report-1790938287383.json",
+      "variant": "baseline",
+      "size": "5000",
+      "component": "cold",
+      "source": "reports/report-1790938287383.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-5000-warm-report-1790940145872.json",
+      "variant": "baseline",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790940145872.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-5000-warm-report-1790940339003.json",
+      "variant": "baseline",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790940339003.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-5000-warm-report-1790940500090.json",
+      "variant": "baseline",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790940500090.json"
+    },
+    {
+      "dest": "raw-source-reports/baseline-5000-warm-report-1790940662682.json",
+      "variant": "baseline",
+      "size": "5000",
+      "component": "warm",
+      "source": "reports/report-1790940662682.json"
+    }
+  ],
+  "excludedIllustrativeReports": [
+    {
+      "file": "report-1790936536285.json",
+      "reason": "Invalid v1 example: old full-matrix checkpoint had no metricVersion and parent-document iframe card counts; excluded from v2 calculations.",
+      "dest": "excluded-illustrative-reports/report-1790936536285.json"
+    },
+    {
+      "file": "report-1790938571896.json",
+      "reason": "OOM-prone partial baseline 5000 warm run: v2 checkpoint with only partial warm samples; excluded because it is not complete.",
+      "dest": "excluded-illustrative-reports/report-1790938571896.json"
+    },
+    {
+      "file": "report-1790938738997.json",
+      "reason": "Firefox window-error after baseline 5000 OOM; illustrative failure evidence only.",
+      "dest": "excluded-illustrative-reports/report-1790938738997.json"
+    },
+    {
+      "file": "report-1790939563139.json",
+      "reason": "Unbatched warm5000 OOM/partial run at 16 pairs; excluded in favor of complete 4x5 warm-batch protocol.",
+      "dest": "excluded-illustrative-reports/report-1790939563139.json"
+    },
+    {
+      "file": "report-1790941004689.json",
+      "reason": "Pre-RO-fix current 100 run previously exported; excluded from final evidence because newer post-RO current sources supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941004689.json"
+    },
+    {
+      "file": "report-1790941063166.json",
+      "reason": "Pre-RO-fix current 1000 run previously exported; excluded from final evidence because newer post-RO current sources supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941063166.json"
+    },
+    {
+      "file": "report-1790941123187.json",
+      "reason": "Pre-RO-fix current 5000 cold run previously exported; excluded from final evidence because newer post-RO current source supersedes it.",
+      "dest": "excluded-illustrative-reports/report-1790941123187.json"
+    },
+    {
+      "file": "report-1790941166867.json",
+      "reason": "Pre-RO-fix current 5000 warm batch 1 previously exported; excluded from final evidence because newer post-RO warm batches supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941166867.json"
+    },
+    {
+      "file": "report-1790941192503.json",
+      "reason": "Pre-RO-fix current 5000 warm batch 2 previously exported; excluded from final evidence because newer post-RO warm batches supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941192503.json"
+    },
+    {
+      "file": "report-1790941221388.json",
+      "reason": "Pre-RO-fix current 5000 warm batch 3 previously exported; excluded from final evidence because newer post-RO warm batches supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941221388.json"
+    },
+    {
+      "file": "report-1790941252039.json",
+      "reason": "Pre-RO-fix current 5000 warm batch 4 previously exported; excluded from final evidence because newer post-RO warm batches supersede it.",
+      "dest": "excluded-illustrative-reports/report-1790941252039.json"
+    }
+  ],
+  "gaps": []
+}

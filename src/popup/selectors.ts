@@ -1,5 +1,5 @@
 import { sortActivityItems } from "../domain/activity";
-import { effectiveActivityKindsForFriend, latestRefreshForScope, planActivityRefreshTargets, scopeLabel } from "../domain/activityRefresh";
+import { deriveTimedActivityRefreshScopes, effectiveActivityKindsForFriend, latestRefreshForScope, planActivityRefreshTargets, scopeLabel } from "../domain/activityRefresh";
 import { normalizeUsername } from "../domain/friends";
 import type {
   ActivityItem,
@@ -14,6 +14,7 @@ import type {
   DredgeRule,
   Username
 } from "../shared/types";
+import { dredgeRuleCaseKinds } from "../domain/laoFinds";
 
 export interface UserIdentityView {
   username: Username;
@@ -61,8 +62,19 @@ export interface ActivityFreshnessView {
 export type ActivityRequestCounts = Record<ActivityKindFilter, number>;
 
 export type FeedRenderEntry =
-  | { type: "activity"; item: ActivityItem }
+  | { type: "activity"; item: ActivityItem; identity: UserIdentityView }
   | { type: "waterline"; id: string; waterlineAt: string };
+
+export interface FeedView {
+  items: ActivityItem[];
+  entries: FeedRenderEntry[];
+  count: number;
+}
+
+interface FeedItemView {
+  item: ActivityItem;
+  identity: UserIdentityView;
+}
 
 export interface LaoFindsItemView {
   item: LaoFindsItem;
@@ -161,6 +173,24 @@ export function syntheticFriendCandidate(friends: FriendListItem[], candidates: 
 }
 
 export function deriveFeedItems(state: AppState, filters: FeedFilters = { kind: "all", username: "all" }): ActivityItem[] {
+  return deriveFeedItemViews(state, filters).map(({ item }) => item);
+}
+
+export function deriveFeedRenderEntries(state: AppState, filters: FeedFilters = { kind: "all", username: "all" }): FeedRenderEntry[] {
+  return buildFeedRenderEntries(deriveFeedItemViews(state, filters), state.activityFeedWaterlineAt);
+}
+
+export function deriveFeedView(state: AppState, filters: FeedFilters = { kind: "all", username: "all" }): FeedView {
+  const itemViews = deriveFeedItemViews(state, filters);
+  const items = itemViews.map(({ item }) => item);
+  return {
+    items,
+    entries: buildFeedRenderEntries(itemViews, state.activityFeedWaterlineAt),
+    count: items.length
+  };
+}
+
+function deriveFeedItemViews(state: AppState, filters: FeedFilters): FeedItemView[] {
   const filteredOwner = filters.username === "all" ? "all" : normalizeUsername(filters.username);
   const entries = Object.values(state.activity)
     .filter((summary) => Boolean(state.friends[summary.username]))
@@ -176,24 +206,26 @@ export function deriveFeedItems(state: AppState, filters: FeedFilters = { kind: 
       if (filteredOwner !== "all" && ownerUsername !== filteredOwner) return false;
       return true;
     });
-  return sortActivityItems(entries.map(({ item }) => item));
+  const identityByItem = new Map(entries.map(({ item }) => [item, identityForActivityItem(state, item)]));
+  return sortActivityItems(entries.map(({ item }) => item)).map((item) => ({
+    item,
+    identity: identityByItem.get(item) ?? identityForActivityItem(state, item)
+  }));
 }
 
-export function deriveFeedRenderEntries(state: AppState, filters: FeedFilters = { kind: "all", username: "all" }): FeedRenderEntry[] {
-  const items = deriveFeedItems(state, filters);
-  const waterlineAt = state.activityFeedWaterlineAt;
-  if (!waterlineAt || !items.some((item) => timestampValue(item.occurredAt) > timestampValue(waterlineAt))) {
-    return items.map((item) => ({ type: "activity", item }));
+function buildFeedRenderEntries(items: FeedItemView[], waterlineAt?: string): FeedRenderEntry[] {
+  if (!waterlineAt || !items.some(({ item }) => timestampValue(item.occurredAt) > timestampValue(waterlineAt))) {
+    return items.map(({ item, identity }) => ({ type: "activity", item, identity }));
   }
 
   const entries: FeedRenderEntry[] = [];
   let inserted = false;
-  for (const item of items) {
+  for (const { item, identity } of items) {
     if (!inserted && timestampValue(item.occurredAt) <= timestampValue(waterlineAt)) {
       entries.push({ type: "waterline", id: `waterline:${waterlineAt}`, waterlineAt });
       inserted = true;
     }
-    entries.push({ type: "activity", item });
+    entries.push({ type: "activity", item, identity });
   }
   if (!inserted) {
     entries.push({ type: "waterline", id: `waterline:${waterlineAt}`, waterlineAt });
@@ -206,12 +238,13 @@ export function deriveFeedUserOptions(state: AppState): UserIdentityView[] {
 }
 
 export function deriveLaoFindsItems(state: AppState, options: { includeArchived?: boolean } = {}): LaoFindsItemView[] {
+  const ruleById = new Map(state.dredgeRules.map((rule) => [rule.id, rule]));
   return Object.values(state.laoFindsItems)
     .filter((item) => options.includeArchived || !item.archivedAt)
     .map((item) => ({
       item,
       identity: identityForActivityItem(state, item.activity),
-      matchedRules: item.matchedRuleIds.map((id) => state.dredgeRules.find((rule) => rule.id === id)).filter((rule): rule is DredgeRule => Boolean(rule))
+      matchedRules: item.matchedRuleIds.map((id) => ruleById.get(id)).filter((rule): rule is DredgeRule => Boolean(rule))
     }))
     .sort((a, b) => {
       const byCollected = timestampValue(b.item.collectedAt) - timestampValue(a.item.collectedAt);
@@ -222,14 +255,26 @@ export function deriveLaoFindsItems(state: AppState, options: { includeArchived?
     });
 }
 
-export function deriveDredgeRuleScopeWarning(state: AppState, rule: Pick<DredgeRule, "usernames" | "kinds">): string | undefined {
+export function deriveDredgeRuleScopeWarning(state: AppState, rule: Pick<DredgeRule, "usernames" | "cases">): string | undefined {
   const usernames = rule.usernames === "all" ? Object.keys(state.friends) : rule.usernames;
+  const kinds = dredgeRuleCaseKinds(rule.cases);
   const missingScope = usernames
     .map(normalizeUsername)
     .filter((username) => state.friends[username])
-    .filter((username) => rule.kinds.some((kind) => !friendAllowsKind(state, username, kind)));
+    .filter((username) => kinds.some((kind) => !friendAllowsKind(state, username, kind)));
   if (missingScope.length === 0) return undefined;
   return "部分用户的视奸范围未包含该类型，刷新时不会产生对应候选动态。";
+}
+
+export function deriveDredgeRequestEstimates(state: AppState): { total: number; byRule: Map<string, number> } {
+  const count = (input: AppState, mode: AppState["settings"]["timedActivityRefreshScopeMode"]) =>
+    deriveTimedActivityRefreshScopes(input, mode).reduce((total, scope) =>
+      total + planActivityRefreshTargets(input, scope).reduce((sum, target) => sum + target.steps.length, 0), 0);
+  return {
+    total: count(state, state.settings.timedActivityRefreshScopeMode),
+    byRule: new Map(state.dredgeRules.map((rule) => [rule.id, rule.mode === "block" ? 0 :
+      count({ ...state, dredgeRules: [{ ...rule, enabled: true }] }, "rules")]))
+  };
 }
 
 export function deriveActivityRefreshScope(filters: FeedFilters): ActivityRefreshScope {

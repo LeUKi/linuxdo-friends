@@ -1,0 +1,44 @@
+
+> linuxdo-friends@1.5.2 build:firefox
+> TARGET_BROWSER=firefox vite build && TARGET_BROWSER=firefox vite build --config vite.content.config.ts && TARGET_BROWSER=firefox vite build --config vite.cloud-save.config.ts
+
+vite v8.1.0 building client environment for production...
+[2K
+transforming...✓ 202 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-firefox/src/options/index.html                           0.64 kB │ gzip:   0.35 kB
+dist-firefox/src/side-panel/index.html                        0.65 kB │ gzip:   0.36 kB
+dist-firefox/assets/dredgeRuleTest.worker-DolFQWuI.js        19.45 kB
+dist-firefox/assets/options-CBsH05KQ.css                     21.43 kB │ gzip:   4.34 kB
+dist-firefox/assets/app-Dz1Jw6VJ.css                         69.73 kB │ gzip:  12.38 kB
+dist-firefox/assets/uiSceneStorage-B8iGYQEL.js                4.86 kB │ gzip:   1.43 kB │ map:    15.51 kB
+dist-firefox/service-worker.js                               92.93 kB │ gzip:  27.69 kB │ map:   325.58 kB
+dist-firefox/assets/sidePanel-CK0Ub-R7.js                   102.42 kB │ gzip:  30.26 kB │ map:   351.00 kB
+dist-firefox/assets/options--adpS4Q7.js                     171.56 kB │ gzip:  53.91 kB │ map:   549.71 kB
+dist-firefox/assets/app-CBGXXdt1.js                         273.68 kB │ gzip:  89.73 kB │ map: 1,395.47 kB
+dist-firefox/assets/DredgeExpressionCodeEditor-OJpmZiDW.js  362.45 kB │ gzip: 117.23 kB │ map: 1,584.42 kB
+dist-firefox/assets/cloudAuthStorage-Bkc28MdT.js            791.36 kB │ gzip: 182.74 kB │ map: 1,249.71 kB
+
+✓ built in 1.24s
+[plugin builtin:vite-reporter]
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+vite v8.1.0 building client environment for production...
+[2K
+transforming...✓ 130 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-firefox/content-script.js  1,261.00 kB │ gzip: 318.51 kB │ map: 3,154.59 kB
+
+✓ built in 246ms
+vite v8.1.0 building client environment for production...
+[2K
+transforming...✓ 2 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-firefox/cloud-save-complete.js  0.76 kB │ gzip: 0.42 kB │ map: 1.92 kB
+
+✓ built in 11ms

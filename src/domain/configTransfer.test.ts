@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { AppState, DredgeRule } from "../shared/types";
+import type { AppState, DredgeRule, LegacyDredgeRule } from "../shared/types";
+import { normalizeDredgeRule } from "./laoFinds";
 import { defaultAppState } from "./defaultState";
 import { createConfigExport, createConfigFingerprint, parseConfigImportJson, applyConfigImport } from "./configTransfer";
 
 describe("config transfer", () => {
+  it.each([10 / 60, 59 / 60, 1, 20, 720])("round-trips dredge interval %s minutes without changing the config format", (interval) => {
+    const source = { ...defaultAppState, settings: { ...defaultAppState.settings, timedActivityRefreshIntervalMinutes: interval } };
+    const exported = createConfigExport(source);
+    expect(exported.schemaVersion).toBe(3);
+    const imported = parseConfigImportJson(JSON.stringify(exported));
+    expect(imported.settings.timedActivityRefreshIntervalMinutes).toBe(interval);
+  });
+
   it("exports only migratable config", () => {
     const file = createConfigExport(
       {
@@ -71,7 +80,7 @@ describe("config transfer", () => {
     );
 
     expect(file).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 3,
       source: "linuxdo-friends",
       exportedAt: "2026-06-28T00:00:00.000Z",
       friends: {
@@ -158,9 +167,9 @@ describe("config transfer", () => {
     const parsed = parseConfigImportJson(JSON.stringify(exported));
 
     expect(exported.friends.neo.activityKinds).toEqual(["topic", "reply", "boost", "reaction"]);
-    expect(exported.dredgeRules[0].kinds).toEqual(["topic", "reply", "boost", "reaction"]);
+    expect(caseKinds(exported.dredgeRules[0])).toEqual(["topic", "reply", "boost", "reaction"]);
     expect(parsed.friends.neo.activityKinds).toEqual(["topic", "reply", "boost", "reaction"]);
-    expect(parsed.dredgeRules[0].kinds).toEqual(["topic", "reply", "boost", "reaction"]);
+    expect(caseKinds(parsed.dredgeRules[0])).toEqual(["topic", "reply", "boost", "reaction"]);
   });
 
   it("normalizes valid import files", () => {
@@ -224,7 +233,9 @@ describe("config transfer", () => {
     );
 
     expect(file.friends.neo).toMatchObject({ username: "neo", groups: ["ops"], pinned: true, activityKinds: ["reply", "reaction"] });
-    expect(file.dredgeRules[0]).toMatchObject({ schemaVersion: 2, id: "rule-1", name: "AI", mode: "allow", usernames: ["neo"], kinds: ["topic", "reply"], patterns: ["AI  工具"] });
+    expect(file.dredgeRules[0]).toMatchObject({ schemaVersion: 4, id: "rule-1", name: "AI", mode: "allow", usernames: ["neo"] });
+    expect(caseKinds(file.dredgeRules[0])).toEqual(["topic", "reply"]);
+    expect(file.dredgeRules[0].cases.map((ruleCase) => ruleCase.expression)).toEqual(currentRule({ kinds: ["topic", "reply"], patterns: ["AI  工具"] }).cases.map((ruleCase) => ruleCase.expression));
     expect(file).not.toHaveProperty("laoFindsStartedAt");
     expect(file.settings).toEqual({
       openActivityLinksInPage: true,
@@ -251,42 +262,15 @@ describe("config transfer", () => {
     });
   });
 
-  it("drops legacy keyword-only and invalid current dredge rules during import normalization", () => {
-    const file = parseConfigImportJson(
-      JSON.stringify({
-        schemaVersion: 1,
-        source: "linuxdo-friends",
-        exportedAt: "2026-06-28T00:00:00.000Z",
-        friends: {
-          neo: {
-            username: "neo",
-            groups: [],
-            activityKinds: ["topic"],
-            upgradedAt: "2026-06-28T00:00:00.000Z",
-            updatedAt: "2026-06-28T00:00:00.000Z"
-          }
-        },
-        dredgeRules: [
-          {
-            id: "legacy",
-            name: "Legacy",
-            enabled: true,
-            usernames: "all",
-            kinds: ["topic"],
-            keywords: ["AI"],
-            createdAt: "2026-06-28T00:00:00.000Z",
-            updatedAt: "2026-06-28T00:00:00.000Z"
-          },
-          currentRule({ id: "invalid", patterns: ["["] }),
-          currentRule({ id: "valid", patterns: ["AI|LLM"] })
-        ],
-        settings: {
-          refreshIntervalMinutes: 60
-        }
-      })
-    );
-
-    expect(file.dredgeRules.map((rule) => rule.id)).toEqual(["valid"]);
+  it("rejects unsupported or malformed imported rules instead of discarding them", () => {
+    const file = createConfigExport(defaultAppState);
+    for (const invalid of [
+      { id: "legacy", keywords: ["AI"] },
+      { schemaVersion: 2, mode: "allow", patterns: ["["] },
+      { ...currentRule(), expression: { type: "unknown" } }
+    ]) {
+      expect(() => parseConfigImportJson(JSON.stringify({ ...file, dredgeRules: [currentRule(), invalid] }))).toThrow("打捞规则");
+    }
   });
 
   it("defaults legacy imported friends to all activity kinds and preserves explicit empty scope", () => {
@@ -330,7 +314,7 @@ describe("config transfer", () => {
 
   it("rejects invalid import files", () => {
     expect(() => parseConfigImportJson("{")).toThrow("配置文件不是有效的 JSON。");
-    expect(() => parseConfigImportJson(JSON.stringify({ schemaVersion: 2, source: "linuxdo-friends" }))).toThrow("配置文件版本不支持。");
+    expect(() => parseConfigImportJson(JSON.stringify({ schemaVersion: 99, source: "linuxdo-friends" }))).toThrow("配置文件版本不支持。");
     expect(() =>
       parseConfigImportJson(
         JSON.stringify({
@@ -360,7 +344,7 @@ describe("config transfer", () => {
           source: "linuxdo-friends",
           exportedAt: "2026-06-28T00:00:00.000Z",
           friends: {},
-          settings: { refreshIntervalMinutes: 60, timedActivityRefreshIntervalMinutes: 4 }
+          settings: { refreshIntervalMinutes: 60, timedActivityRefreshIntervalMinutes: 9 / 60 }
         })
       )
     ).toThrow("配置文件的定时刷新间隔不正确。");
@@ -564,7 +548,7 @@ describe("config transfer", () => {
     };
     const changedRule = {
       ...base,
-      dredgeRules: [{ ...base.dredgeRules[0], patterns: ["LLM"] }]
+      dredgeRules: [{ ...base.dredgeRules[0], cases: currentRule({ patterns: ["LLM"] }).cases }]
     };
     const changedSettings = {
       ...base,
@@ -645,8 +629,36 @@ describe("config transfer", () => {
   });
 });
 
-function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
-  return {
+describe("dredge expression config versions", () => {
+  it("migrates v1 files with v2 rules and round-trips them as v3 files with v4 rules", () => {
+    const legacy = {
+      ...createConfigExport(defaultAppState), schemaVersion: 1,
+      dredgeRules: [{
+        schemaVersion: 2, id: "old-rule", name: "Old", enabled: true, mode: "allow", usernames: "all",
+        kinds: ["topic", "like"], patterns: ["AI|LLM"], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z"
+      }]
+    };
+    const parsed = parseConfigImportJson(JSON.stringify(legacy));
+    expect(parsed.schemaVersion).toBe(3);
+    expect(parsed.dredgeRules[0]).toMatchObject({ schemaVersion: 4, id: "old-rule", createdAt: legacy.dredgeRules[0].createdAt, updatedAt: legacy.dredgeRules[0].updatedAt });
+    expect(caseKinds(parsed.dredgeRules[0])).toEqual(["topic", "like"]);
+    expect(parsed.dredgeRules[0]).not.toHaveProperty("patterns");
+    const local = { ...defaultAppState, laoFindsStartedAt: "2026-09-01T00:00:00.000Z" };
+    const imported = applyConfigImport(parsed, "2026-09-02T00:00:00.000Z", local).state;
+    expect(imported.laoFindsStartedAt).toBe(local.laoFindsStartedAt);
+    const exported = createConfigExport(imported, parsed.exportedAt);
+    expect(parseConfigImportJson(JSON.stringify(exported))).toEqual(exported);
+  });
+
+  it("rejects future outer and rule versions explicitly", () => {
+    const file = createConfigExport(defaultAppState);
+    expect(() => parseConfigImportJson(JSON.stringify({ ...file, schemaVersion: 99 }))).toThrow("配置文件版本不支持");
+    expect(() => parseConfigImportJson(JSON.stringify({ ...file, dredgeRules: [{ ...currentRule(), schemaVersion: 99 }] }))).toThrow("打捞规则版本不支持");
+  });
+});
+
+function currentRule(patch: Partial<LegacyDredgeRule> = {}): DredgeRule {
+  return normalizeDredgeRule({
     schemaVersion: 2,
     id: "rule",
     name: "Rule",
@@ -658,5 +670,9 @@ function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
     createdAt: "2026-06-28T00:00:00.000Z",
     updatedAt: "2026-06-28T00:00:00.000Z",
     ...patch
-  };
+  });
+}
+
+function caseKinds(rule: DredgeRule): string[] {
+  return rule.cases.map((ruleCase) => ruleCase.kind);
 }

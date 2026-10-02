@@ -1,7 +1,13 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { classifyFetchResponse } from "../api/responseClassifier";
+import { activityRequestFailure, runActivityRequest, throwIfActivityRequestAborted } from "../shared/activityRequest";
+import { retryAfterMilliseconds } from "../api/emojiCatalog";
+import { isCloudflareChallengeElement, isCloudflareChallengeTitle } from "../shared/cloudflareChallenge";
+import { isContentScriptEmojiImageCommand } from "../messages/contracts";
+import { cancelEmojiImageFromPage, extractEmojiImageFromPage, pageEmojiImageService } from "./emojiImages";
 import { FriendsApp } from "../app/FriendsApp";
+import { OverlayProvider } from "../app/FloatingLayer";
 import { FriendNoteDialog, FriendNoteEditButton, FriendNotePreview } from "../app/FriendNoteEditor";
 import type { AppState } from "../shared/types";
 import type {
@@ -13,7 +19,9 @@ import type {
   ContentScriptAvatarResponse,
   ContentScriptCommand,
   ContentScriptCurrentAccountResponse,
+  ContentScriptEmojiResponse,
   ContentScriptFollowingResponse,
+  ContentScriptHeartbeatMessage,
   ContentScriptNavigationResponse,
   ContentScriptProfileResponse,
   ContentScriptResponse,
@@ -25,6 +33,7 @@ import type {
 } from "../shared/types";
 import appCss from "../styles/app.css?inline";
 import { markContentScriptContext } from "../storage/sessionStorageAdapter";
+import { withActivityDisplayText } from "../domain/activityDisplay";
 
 const markerClass = "linuxdo-friends-marker";
 const friendAvatarClass = "linuxdo-friends-friend-avatar";
@@ -42,6 +51,7 @@ const friendNoteDialogHostId = "linuxdo-friends-note-dialog";
 const friendNoteTooltipHostId = "linuxdo-friends-note-tooltip-layer";
 const userMenuTabId = "linuxdo-friends-user-menu-tab";
 const userMenuPanelId = "linuxdo-friends-user-menu-panel";
+const userMenuOverlayHostId = "linuxdo-friends-user-menu-overlay-host";
 const userMenuActiveClass = "linuxdo-friends-user-menu-active";
 const userMenuDrawerClass = "linuxdo-friends-user-menu-drawer";
 const userMenuHiddenAttr = "data-linuxdo-friends-menu-hidden";
@@ -60,6 +70,7 @@ type NavigationDeps = {
 
 let userMenuRoot: Root | null = null;
 let userMenuRootElement: HTMLElement | null = null;
+let userMenuOverlayRootElement: HTMLElement | null = null;
 let userMenuObserver: MutationObserver | null = null;
 let pageThemeObserver: MutationObserver | null = null;
 let userMenuEnhanceTimer: number | null = null;
@@ -74,6 +85,10 @@ let heartbeatTimer: number | null = null;
 let heartbeatTitleObserver: MutationObserver | null = null;
 let lastHeartbeatStatus: "pending" | "connected" | "disconnected" = "pending";
 let latestState: AppState | null = null;
+const activityRequestControllers = new Map<string, AbortController>();
+const cancelledActivityRequests = new Map<string, number>();
+const activityCancellationRetentionMs = 70_000;
+const maxActivityCancellationRecords = 128;
 let lastPageTheme: PageTheme | null = null;
 let routePopstateListener: (() => void) | null = null;
 let originalPushState: History["pushState"] | null = null;
@@ -634,6 +649,8 @@ function ensureUserMenuPanel() {
 function mountUserMenuPanel() {
   const panel = document.getElementById(userMenuPanelId) as HTMLDivElement | null;
   if (!panel || userMenuRoot) return;
+  const menu = findUserMenu();
+  const overlayTarget = menu ? ensureUserMenuOverlayRoot(menu) : undefined;
   const shadow = panel.attachShadow({ mode: "open" });
   const style = document.createElement("style");
   style.textContent = `${appCss}\n${userMenuPanelCss()}`;
@@ -644,10 +661,15 @@ function mountUserMenuPanel() {
   userMenuRootElement = rootNode;
   userMenuRoot = createRoot(rootNode);
   userMenuRoot.render(
-    React.createElement(FriendsApp, {
-      friendNoteTooltipPortalTarget: ensureFriendNoteTooltipRoot(),
-      surface: "in-page"
-    })
+    React.createElement(
+      OverlayProvider,
+      { target: overlayTarget },
+      React.createElement(FriendsApp, {
+        scrollContainer: rootNode,
+        friendNoteTooltipPortalTarget: overlayTarget,
+        surface: "in-page"
+      })
+    )
   );
 }
 
@@ -664,7 +686,9 @@ function unmountUserMenuPanel() {
   userMenuRoot?.unmount();
   userMenuRoot = null;
   userMenuRootElement = null;
+  userMenuOverlayRootElement = null;
   document.getElementById(userMenuPanelId)?.remove();
+  document.getElementById(userMenuOverlayHostId)?.remove();
 }
 
 export function syncPageTheme() {
@@ -678,6 +702,9 @@ export function syncPageTheme() {
   });
   if (userMenuRootElement) {
     userMenuRootElement.dataset.linuxdoFriendsTheme = theme;
+  }
+  if (userMenuOverlayRootElement) {
+    userMenuOverlayRootElement.dataset.linuxdoFriendsTheme = theme;
   }
   if (friendNoteDialogRootElement) {
     friendNoteDialogRootElement.dataset.linuxdoFriendsTheme = theme;
@@ -801,6 +828,34 @@ function restoreNativeUserMenuPanels(menu: HTMLElement) {
     element.removeAttribute(userMenuPreviousDisplayAttr);
     element.removeAttribute(userMenuHiddenAttr);
   });
+}
+
+function ensureUserMenuOverlayRoot(menu: HTMLElement) {
+  const existingHost = document.getElementById(userMenuOverlayHostId);
+  if (existingHost && !menu.contains(existingHost)) existingHost.remove();
+  const existingRoot = menu.querySelector<HTMLElement>(`#${userMenuOverlayHostId}`)?.shadowRoot?.querySelector<HTMLElement>(".linuxdo-friends-overlay-root");
+  if (existingRoot) {
+    existingRoot.dataset.linuxdoFriendsTheme = currentPageTheme();
+    userMenuOverlayRootElement = existingRoot;
+    return existingRoot;
+  }
+  if (userMenuOverlayRootElement && userMenuOverlayRootElement.isConnected && userMenuOverlayRootElement.getRootNode() instanceof ShadowRoot) {
+    return userMenuOverlayRootElement;
+  }
+
+  const host = document.createElement("div");
+  host.id = userMenuOverlayHostId;
+  host.style.cssText = userMenuOverlayHostStyle();
+  const shadow = host.attachShadow({ mode: "open" });
+  const style = document.createElement("style");
+  style.textContent = `${appCss}\n${userMenuOverlayCss()}`;
+  const rootElement = document.createElement("div");
+  rootElement.className = "linuxdo-friends-menu-root linuxdo-friends-overlay-root";
+  rootElement.dataset.linuxdoFriendsTheme = currentPageTheme();
+  shadow.append(style, rootElement);
+  menu.append(host);
+  userMenuOverlayRootElement = rootElement;
+  return rootElement;
 }
 
 function markUserMenuLayout(menu: HTMLElement) {
@@ -1749,12 +1804,9 @@ function scheduleHeartbeatRefresh() {
 
 function sendHeartbeat() {
   try {
-    const message = {
+    const message: ContentScriptHeartbeatMessage = {
       type: "linuxdoFriends.pageHeartbeat",
-      url: location.href,
-      title: document.title,
-      status: pageHeartbeatStatus(),
-      hasLauncher: Boolean(document.getElementById(launcherId))
+      ...readPageStatus()
     };
     void chrome.runtime.sendMessage(message).then(
       () => updateLauncherStatusDot("connected"),
@@ -1765,14 +1817,16 @@ function sendHeartbeat() {
   }
 }
 
-function pageHeartbeatStatus() {
-  const title = document.title.trim().toLowerCase();
-  const challengeTitle = title === "just a moment..." || title === "just a moment…";
-  // Normal Turnstile widgets leave hidden cf-chl-widget-* inputs on ready pages.
-  const challengeElement = document.querySelector(
-    "#challenge-error-text, #challenge-running, script[src*='/cdn-cgi/challenge-platform/'], form[action*='/cdn-cgi/challenge-platform/']"
-  );
-  return challengeTitle || challengeElement ? "challenge" : "ready";
+function readPageStatus(): Omit<ContentScriptHeartbeatMessage, "type"> {
+  const challenge = isCloudflareChallengeTitle(document.title) ||
+    Array.from(document.querySelectorAll("#challenge-error-text, #challenge-running, script[src], form[action]"))
+      .some((element) => isCloudflareChallengeElement(element.tagName, (name) => element.getAttribute(name)));
+  return {
+    url: location.href,
+    title: document.title,
+    status: challenge ? "challenge" : "ready",
+    hasLauncher: Boolean(document.getElementById(launcherId))
+  };
 }
 
 function mutationsContainTitleChange(mutations: MutationRecord[]): boolean {
@@ -1884,6 +1938,35 @@ function userMenuPanelCss() {
   `;
 }
 
+function userMenuOverlayHostStyle() {
+  return [
+    "position:fixed",
+    "inset:0",
+    "z-index:2147483646",
+    "pointer-events:none",
+    "overflow:visible"
+  ].join(";");
+}
+
+function userMenuOverlayCss() {
+  return `
+    :host {
+      all: initial;
+      color-scheme: inherit;
+      pointer-events: none;
+    }
+    .linuxdo-friends-overlay-root {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483646;
+      pointer-events: none;
+    }
+    .linuxdo-friends-overlay-root > * {
+      pointer-events: auto;
+    }
+  `;
+}
+
 function subscribeToStorageChanges() {
   try {
     chrome.storage?.onChanged?.addListener((_changes, areaName) => {
@@ -1910,13 +1993,19 @@ function subscribeToRuntimeMessages() {
 }
 
 function runContentScriptCommand(message: ContentScriptCommand): Promise<ContentScriptResponse> {
+  if (message.type === "linuxdoFriends.cancelActivityRequest") {
+    return Promise.resolve(cancelActivityRequestFromPage(message.requestId));
+  }
+  if (message.type === "linuxdoFriends.getPageStatus") return Promise.resolve({ ok: true, page: readPageStatus() });
+  if (message.type === "linuxdoFriends.extractEmojiImage") return extractEmojiImageFromPage(message.url, message.requestId);
+  if (message.type === "linuxdoFriends.cancelEmojiImage") return Promise.resolve(cancelEmojiImageFromPage(message.requestId));
+  if (message.type === "linuxdoFriends.extractEmojis") return extractEmojisFromPage();
   if (message.type === "linuxdoFriends.extractCurrentAccount") return extractCurrentAccountFromPage();
   if (message.type === "linuxdoFriends.extractFollowing") return extractFollowingFromPage();
   if (message.type === "linuxdoFriends.extractProfile") return extractProfileFromPage(message.username);
   if (message.type === "linuxdoFriends.extractAvatar") return extractAvatarFromPage(message.username, message.avatarUrl);
   if (message.type === "linuxdoFriends.navigateInPage") return navigateInPage(message.url);
-  if (message.step) return extractActivityStepFromPage(message.username, message.step);
-  return extractActivityFromPage(message.username, message.kind ?? "all");
+  return runPageActivityRequest(message);
 }
 
 export async function navigateInPage(url: string, deps: NavigationDeps = {}): Promise<ContentScriptNavigationResponse> {
@@ -1951,6 +2040,26 @@ function clickInSiteLink(href: string) {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+export async function extractEmojisFromPage(): Promise<ContentScriptEmojiResponse> {
+  const attemptedAt = new Date().toISOString();
+  const stats = { requestCount: 1, requestAttemptedAts: [attemptedAt] };
+  try {
+    const response = await fetch("/emojis.json", {
+      credentials: "same-origin",
+      cache: "no-cache",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(20_000)
+    });
+    const retryAfterMs = retryAfterMilliseconds(response.headers.get("retry-after"));
+    const classified = await classifyFetchResponse(response);
+    return classified.ok
+      ? { ok: true, catalog: classified.json, ...stats }
+      : { ok: false, reason: classified.reason, error: classified.message, retryAfterMs, ...stats };
+  } catch {
+    return { ok: false, reason: "network_error", error: "页面内表情目录下载失败。", ...stats };
+  }
 }
 
 async function extractCurrentAccountFromPage(): Promise<ContentScriptCurrentAccountResponse> {
@@ -1996,9 +2105,53 @@ async function extractProfileFromPage(username: Username): Promise<ContentScript
   }
 }
 
+function pruneCancelledActivityRequests() {
+  const oldestAllowed = Date.now() - activityCancellationRetentionMs;
+  for (const [requestId, cancelledAt] of cancelledActivityRequests) {
+    if (cancelledAt < oldestAllowed) cancelledActivityRequests.delete(requestId);
+  }
+  while (cancelledActivityRequests.size > maxActivityCancellationRecords) {
+    cancelledActivityRequests.delete(cancelledActivityRequests.keys().next().value!);
+  }
+}
+
+function cancelActivityRequestFromPage(requestId: string) {
+  cancelledActivityRequests.set(requestId, Date.now());
+  pruneCancelledActivityRequests();
+  activityRequestControllers.get(requestId)?.abort();
+  return { ok: true as const, requestId, cancelled: true };
+}
+
+async function runPageActivityRequest(
+  message: Extract<ContentScriptCommand, { type: "linuxdoFriends.extractActivity" }>
+): Promise<ContentScriptActivityResponse> {
+  const { requestId } = message;
+  const capability = requestId ? { requestId, cancellationSupported: true } : {};
+  pruneCancelledActivityRequests();
+  if (requestId && cancelledActivityRequests.has(requestId)) {
+    return { ok: false, reason: "cancelled", error: "已停止打捞。", requestCount: 0, requestAttemptedAts: [], ...capability };
+  }
+  if (requestId && activityRequestControllers.has(requestId)) {
+    return { ok: false, reason: "invalid_response", error: "动态请求编号重复。", requestCount: 0, requestAttemptedAts: [], ...capability };
+  }
+  const controller = new AbortController();
+  if (requestId) activityRequestControllers.set(requestId, controller);
+  try {
+    const result = message.step
+      ? await extractActivityStepFromPage(message.username, message.step, controller.signal)
+      : await extractActivityFromPage(message.username, message.kind ?? "all", controller.signal);
+    return controller.signal.aborted
+      ? { ...result, ...capability, ok: false, reason: "cancelled", error: "已停止打捞。" }
+      : { ...result, ...capability };
+  } finally {
+    if (requestId && activityRequestControllers.get(requestId) === controller) activityRequestControllers.delete(requestId);
+  }
+}
+
 async function extractActivityFromPage(
   username: Username,
-  kind: ActivityKindFilter | ActivityRefreshRequestKind = "all"
+  kind: ActivityKindFilter | ActivityRefreshRequestKind = "all",
+  signal?: AbortSignal
 ): Promise<ContentScriptActivityResponse> {
   const normalizedUsername = normalizeUsername(username);
   if (!normalizedUsername) {
@@ -2008,7 +2161,7 @@ async function extractActivityFromPage(
   let requestCount = 0;
   const requestAttemptedAts: string[] = [];
   for (const step of activityRequestStepsForUser(normalizedUsername, kind)) {
-    const response = await fetchJson(step.path);
+    const response = await fetchJson(step.path, { signal, activity: true });
     requestCount += response.requestCount;
     requestAttemptedAts.push(...response.requestAttemptedAts);
     if (!response.ok) return { ok: false, reason: response.reason, error: response.error, requestCount, requestAttemptedAts };
@@ -2019,13 +2172,14 @@ async function extractActivityFromPage(
 
 async function extractActivityStepFromPage(
   username: Username,
-  step: { kind: ActivityRefreshRequestKind; path: string }
+  step: { kind: ActivityRefreshRequestKind; path: string },
+  signal?: AbortSignal
 ): Promise<ContentScriptActivityResponse> {
   const normalizedUsername = normalizeUsername(username);
   if (!normalizedUsername) {
     return { ok: false, reason: "unavailable", error: "缺少要刷新的好友用户名。" };
   }
-  const response = await fetchJson(step.path);
+  const response = await fetchJson(step.path, { signal, activity: true });
   if (!response.ok) return { ok: false, reason: response.reason, error: response.error, requestCount: response.requestCount, requestAttemptedAts: response.requestAttemptedAts };
   return {
     ok: true,
@@ -2078,30 +2232,38 @@ async function extractAvatarFromPage(
   }
 }
 
-async function fetchJson(path: string): Promise<
+async function fetchJson(path: string, options: { signal?: AbortSignal; activity?: boolean } = {}): Promise<
   | { ok: true; response: Response; json: unknown; requestCount: number; requestAttemptedAts: string[] }
   | { ok: false; reason: RefreshFailureReason | "unavailable"; error: string; requestCount: number; requestAttemptedAts: string[] }
 > {
-  const requestedAt = new Date().toISOString();
+  let requestedAt: string | undefined;
   try {
-    const requestCount = 1;
-    const response = await fetch(path, {
-      credentials: "same-origin",
-      headers: { Accept: "application/json" }
-    });
-    const classified = await classifyFetchResponse(response);
-    if (!classified.ok) {
-      return {
-        ok: false,
-        reason: classified.reason,
-        error: pageFetchError(classified.reason, response.status),
-        requestCount,
-        requestAttemptedAts: [requestedAt]
-      };
-    }
-    return { ok: true, response, json: classified.json, requestCount, requestAttemptedAts: [requestedAt] };
-  } catch {
-    return { ok: false, reason: "network_error", error: "页面内请求失败，请确认 linux.do 标签页仍然可用。", requestCount: 1, requestAttemptedAts: [requestedAt] };
+    const request = async (signal?: AbortSignal) => {
+      throwIfActivityRequestAborted(signal);
+      requestedAt = new Date().toISOString();
+      const response = await fetch(path, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        ...(signal ? { signal } : {})
+      });
+      const classified = await classifyFetchResponse(response);
+      throwIfActivityRequestAborted(signal);
+      const stats = { requestCount: 1, requestAttemptedAts: [requestedAt] };
+      if (!classified.ok) {
+        return { ok: false as const, reason: classified.reason, error: pageFetchError(classified.reason, response.status), ...stats };
+      }
+      return { ok: true as const, response, json: classified.json, ...stats };
+    };
+    return options.activity ? await runActivityRequest(request, { signal: options.signal }) : await request();
+  } catch (error) {
+    const failure = activityRequestFailure(error, "existing_tab");
+    return {
+      ok: false,
+      reason: failure?.reason ?? "network_error",
+      error: failure?.message ?? "页面内请求失败，请确认 linux.do 标签页仍然可用。",
+      requestCount: requestedAt ? 1 : 0,
+      requestAttemptedAts: requestedAt ? [requestedAt] : []
+    };
   }
 }
 
@@ -2114,8 +2276,12 @@ function pageFetchError(reason: RefreshFailureReason, status: number): string {
 }
 
 function isContentScriptCommand(value: unknown): value is ContentScriptCommand {
+  if (isContentScriptEmojiImageCommand(value)) return true;
   if (typeof value !== "object" || value == null) return false;
-  const message = value as { type?: unknown; username?: unknown; kind?: unknown; avatarUrl?: unknown; step?: unknown };
+  const message = value as { type?: unknown; username?: unknown; kind?: unknown; avatarUrl?: unknown; step?: unknown; requestId?: unknown };
+  if (message.type === "linuxdoFriends.getPageStatus") return true;
+  if (message.type === "linuxdoFriends.cancelActivityRequest") return isActivityRequestId(message.requestId);
+  if (message.type === "linuxdoFriends.extractEmojis") return true;
   if (message.type === "linuxdoFriends.extractCurrentAccount") return true;
   if (message.type === "linuxdoFriends.extractFollowing") return true;
   if (message.type === "linuxdoFriends.navigateInPage") return typeof (message as { url?: unknown }).url === "string";
@@ -2127,8 +2293,13 @@ function isContentScriptCommand(value: unknown): value is ContentScriptCommand {
     typeof message.username === "string" &&
     message.username.trim().length > 0 &&
     (message.type !== "linuxdoFriends.extractActivity" ||
-      ((message.kind === undefined || isActivityKind(message.kind)) && (message.step === undefined || isActivityRequestStepMessage(message.step))))
+      ((message.requestId === undefined || isActivityRequestId(message.requestId)) &&
+        (message.kind === undefined || isActivityKind(message.kind)) && (message.step === undefined || isActivityRequestStepMessage(message.step))))
   );
+}
+
+function isActivityRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 200;
 }
 
 function isActivityRequestStepMessage(value: unknown): value is { kind: ActivityRefreshRequestKind; path: string } {
@@ -2225,6 +2396,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function resetContentScriptForTest() {
+  for (const controller of activityRequestControllers.values()) controller.abort();
+  activityRequestControllers.clear();
+  cancelledActivityRequests.clear();
+  pageEmojiImageService.dispose();
   userMenuRoot?.unmount();
   userMenuRoot = null;
   userMenuRootElement = null;
@@ -2475,7 +2650,7 @@ function normalizeUserAction(usernameInput: Username, action: RawUserAction): Ac
   const postNumber = readNumber(action.post_number);
   const occurredAt = readStringValue(action.created_at);
   const title = readStringValue(action.title) ?? readStringValue(action.topic_title) ?? "未命名动态";
-  return {
+  return withActivityDisplayText({
     id: `user_action:${requestedUsername}:${action.action_type ?? "unknown"}:${topicId ?? "no-topic"}:${
       postId ?? postNumber ?? occurredAt ?? "unknown"
     }`,
@@ -2503,7 +2678,7 @@ function normalizeUserAction(usernameInput: Username, action: RawUserAction): Ac
     hidden: action.hidden === true,
     closed: action.closed === true,
     archived: action.archived === true
-  };
+  }, { title, topicTitle: title, excerpt: action.excerpt });
 }
 
 function actorUsernameForUserAction(kind: ActivityItem["kind"], requestedUsername: Username, action: RawUserAction): Username {
@@ -2550,7 +2725,7 @@ function normalizeBoost(boost: RawBoost): ActivityItem {
   const post = isRecord(boost.post) ? boost.post : {};
   const actorUsername = normalizeOptionalUsername(readString(actor, "username")) ?? "unknown";
   const topicTitle = readString(post, "topic_title") ?? readString(post, "title") ?? "未命名主题";
-  return {
+  return withActivityDisplayText({
     id: `boost:${boost.id ?? `${actorUsername}:${boost.post_id ?? boost.created_at ?? "unknown"}`}`,
     username: actorUsername,
     kind: "boost",
@@ -2570,7 +2745,7 @@ function normalizeBoost(boost: RawBoost): ActivityItem {
     postId: readNumber(post.id) ?? readNumber(boost.post_id),
     categoryId: readNumber(post.category_id),
     boostText: plainTextFromHtmlish(boost.raw) ?? plainTextFromHtmlish(boost.cooked)
-  };
+  }, { title: topicTitle, topicTitle, excerpt: readString(post, "excerpt"), boostText: [boost.raw, boost.cooked] });
 }
 
 function normalizeReaction(reaction: RawReaction): ActivityItem {
@@ -2579,7 +2754,7 @@ function normalizeReaction(reaction: RawReaction): ActivityItem {
   const reactionRecord = isRecord(reaction.reaction) ? reaction.reaction : {};
   const actorUsername = normalizeOptionalUsername(readString(actor, "username")) ?? "unknown";
   const topicTitle = readString(post, "topic_title") ?? readNestedTopicTitle(post) ?? "未命名主题";
-  return {
+  return withActivityDisplayText({
     id: `reaction:${reaction.id ?? `${actorUsername}:${reaction.post_id ?? reaction.created_at ?? "unknown"}`}`,
     username: actorUsername,
     kind: "reaction",
@@ -2600,7 +2775,7 @@ function normalizeReaction(reaction: RawReaction): ActivityItem {
     postNumber: readNumber(post.post_number),
     categoryId: readNumber(post.category_id),
     reactionValue: readString(reactionRecord, "reaction_value")
-  };
+  }, { title: topicTitle, topicTitle, excerpt: readString(post, "excerpt") });
 }
 
 function sortActivityItems(items: ActivityItem[]): ActivityItem[] {

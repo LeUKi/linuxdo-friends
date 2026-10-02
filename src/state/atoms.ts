@@ -1,3 +1,4 @@
+import { normalizeDredgeRules } from "../domain/laoFinds";
 import { atom } from "jotai";
 import type { Setter } from "jotai";
 import type {
@@ -11,12 +12,13 @@ import type {
   FollowedUserInput,
   FriendUser,
   FriendProfileSummary,
-  DredgeRule,
+  DredgeRuleInput,
   PageRepairResult,
   PageScriptStatusSnapshot,
   RefreshSettings,
   SiteDataTaskProgress,
   SiteDataTaskTrigger,
+  StopActivityRefreshResult,
   UpdateCheckState
 } from "../shared/types";
 import { defaultUpdateCheckState } from "../domain/versionCheck";
@@ -33,11 +35,14 @@ import { APP_STATE_STORAGE_KEY } from "../storage/storage";
 import { updateCheckStateFromStorageChanges } from "../storage/updateCheckStorage";
 import { addSessionStorageChangeListener } from "../storage/sessionStorageAdapter";
 import { DATA_CONSENT_REQUIRED_MESSAGE, requestDataConsent } from "../shared/dataConsent";
+import { timedActivityRefreshSessionAtom } from "./timedActivityRefreshAtoms";
 
 export const appStateAtom = atom<AppState>(defaultAppState);
 export const loadingAtom = atom(false);
 export const statusMessageAtom = atom<string | null>(null);
 export const siteDataProgressAtom = atom<SiteDataTaskProgress | null>(null);
+const activityResponseRevisionAtom = atom(0);
+const stopResponseRevisionAtom = atom(0);
 export const pageScriptStatusAtom = atom<PageScriptStatusSnapshot>(defaultPageScriptStatus());
 export const updateCheckAtom = atom<UpdateCheckState>(defaultUpdateCheckState(installedVersion()));
 export const cloudConfigViewAtom = atom<CloudConfigStatusResult | null>(null);
@@ -77,8 +82,13 @@ export const observeAppStateAtom = atom(null, (_get, set) => {
       if (areaName !== "local") return;
       const changedState = changes[APP_STATE_STORAGE_KEY]?.newValue;
       if (!isPartialAppState(changedState)) return;
-      const observedState = mergeObservedAppState(changedState);
-      appStateStorageSubscribers.forEach((subscriber) => subscriber(appStateAtom, observedState));
+      try {
+        const observedState = mergeObservedAppState(changedState);
+        appStateStorageSubscribers.forEach((subscriber) => subscriber(appStateAtom, observedState));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "配置格式不受支持。";
+        appStateStorageSubscribers.forEach((subscriber) => subscriber(statusMessageAtom, message));
+      }
     };
     chrome.storage.onChanged.addListener(listener);
     appStateStorageListenerRegistered = true;
@@ -273,9 +283,15 @@ export const updateFriendAtom = atom(null, async (_get, set, username: string, p
   return response;
 });
 
-export const upsertDredgeRuleAtom = atom(null, async (_get, set, rule: Partial<DredgeRule> & { id?: string }) => {
+export const upsertDredgeRuleAtom = atom(null, async (_get, set, rule: DredgeRuleInput) => {
   const response = await sendCommand<AppState>({ type: "upsertDredgeRule", rule });
   applyStateResponse(set, response, response.ok ? null : undefined);
+});
+
+export const setDredgeRuleEnabledAtom = atom(null, async (_get, set, id: string, enabled: boolean) => {
+  const response = await sendCommand<AppState>({ type: "setDredgeRuleEnabled", id, enabled });
+  if (!response.ok) throw new Error(response.error);
+  set(appStateAtom, response.data);
 });
 
 export const removeDredgeRuleAtom = atom(null, async (_get, set, id: string) => {
@@ -325,18 +341,60 @@ export const refreshFriendProfilesAtom = atom(null, async (_get, set) => {
   applyStateResponse(set, response);
 });
 
-export const refreshFriendActivityAtom = atom(null, async (_get, set, scope?: ActivityRefreshScope) => {
-  const response = await sendLoadingStateCommand(set, { type: "refreshFriendActivity", scope });
-  applyStateResponse(set, response);
-  return response;
+export const refreshFriendActivityAtom = atom(null, async (get, set, scope?: ActivityRefreshScope) => {
+  const revision = get(activityResponseRevisionAtom) + 1;
+  set(activityResponseRevisionAtom, revision);
+  const initialState = get(appStateAtom);
+  set(loadingAtom, true);
+  try {
+    const response = await sendCommand<AppState>({ type: "refreshFriendActivity", scope });
+    if (get(activityResponseRevisionAtom) === revision && get(appStateAtom) === initialState) applyStateResponse(set, response);
+    return response;
+  } finally {
+    if (get(activityResponseRevisionAtom) === revision) set(loadingAtom, false);
+  }
 });
 
-export const refreshFriendActivityForTimedRunAtom = atom(null, async (_get, set, scope: ActivityRefreshScope, timedRunId: string, trigger: SiteDataTaskTrigger = "timed") => {
+export const refreshFriendActivityForTimedRunAtom = atom(null, async (get, set, scope: ActivityRefreshScope, timedRunId: string, trigger: SiteDataTaskTrigger = "timed") => {
+  const revision = get(activityResponseRevisionAtom);
+  const initialState = get(appStateAtom);
   const response = await sendCommand<AppState>({ type: "refreshFriendActivity", scope, trigger, timedRunId });
-  if (response.ok) {
+  if (response.ok && get(activityResponseRevisionAtom) === revision && get(appStateAtom) === initialState && get(timedActivityRefreshSessionAtom).activeRunId === timedRunId) {
     set(appStateAtom, response.data);
   }
   return response;
+});
+
+export const stopActivityRefreshAtom = atom(null, async (get, set, identity: { runId?: string; taskId?: string }): Promise<BackgroundResponse<StopActivityRefreshResult>> => {
+  const revision = get(stopResponseRevisionAtom) + 1;
+  set(stopResponseRevisionAtom, revision);
+  const initialState = get(appStateAtom);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const response = await Promise.race([
+      sendCommand<StopActivityRefreshResult>({ type: "stopActivityRefresh", ...identity }),
+      new Promise<BackgroundResponse<StopActivityRefreshResult>>((resolve) => {
+        timer = setTimeout(() => resolve({ ok: false, error: "后台未响应，尚未确认停止" }), 5_000);
+      })
+    ]);
+    if (!response.ok || get(stopResponseRevisionAtom) !== revision) return response;
+    const currentRun = get(timedActivityRefreshSessionAtom).activeRunId;
+    const currentTask = get(siteDataProgressAtom);
+    const anotherRun = currentRun && currentRun !== identity.runId;
+    const anotherTask = !identity.runId && currentTask?.status === "running" && currentTask.taskId !== identity.taskId;
+    if (anotherRun || anotherTask) return response;
+    set(activityResponseRevisionAtom, get(activityResponseRevisionAtom) + 1);
+    if (get(appStateAtom) === initialState) set(appStateAtom, response.data.state);
+    set(timedActivityRefreshSessionAtom, response.data.session);
+    set(siteDataProgressAtom, response.data.progress);
+    set(loadingAtom, false);
+    set(statusMessageAtom, null);
+    return response;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "停止失败，请重试。" };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 });
 
 export const syncFollowsAtom = atom(null, async (_get, set) => {
@@ -381,7 +439,7 @@ export const cacheAvatarsAtom = atom(null, async (_get, set, usernames?: string[
 });
 
 export const repairLinuxDoPageScriptAtom = atom(null, async (get, set) => {
-  const tabId = get(pageScriptStatusAtom).selectedTabId ?? get(pageScriptStatusAtom).heartbeats[0]?.tabId;
+  const tabId = get(pageScriptStatusAtom).selectedTabId;
   const response = await sendCommand<PageRepairResult>({ type: "repairLinuxDoPageScript", tabId });
   if (response.ok) {
     set(statusMessageAtom, response.data.message);
@@ -515,7 +573,7 @@ function mergeObservedAppState(stored: Partial<AppState>): AppState {
     activityWatermarks: stored.activityWatermarks ?? {},
     activityFeedWaterlineAt: stored.activityFeedWaterlineAt,
     requestStats: normalizeRequestStats(stored.requestStats),
-    dredgeRules: stored.dredgeRules ?? [],
+    dredgeRules: normalizeDredgeRules(stored.dredgeRules),
     laoFindsStartedAt: normalizeOptionalTimestamp(stored.laoFindsStartedAt),
     laoFindsItems: stored.laoFindsItems ?? {},
     avatarCache: stored.avatarCache ?? {},

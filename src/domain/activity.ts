@@ -1,6 +1,7 @@
 import { nowIso } from "../shared/time";
 import type { ActivityItem, AppState, FriendActivitySummary, Username } from "../shared/types";
 import { normalizeUsername } from "./friends";
+import { withActivityDisplayText } from "./activityDisplay";
 
 type RawRecord = Record<string, unknown>;
 
@@ -111,7 +112,7 @@ export function normalizeUserAction(usernameInput: Username, action: RawUserActi
   const postNumber = readNumber(action.post_number);
   const occurredAt = readStringValue(action.created_at);
   const title = readStringValue(action.title) ?? readStringValue(action.topic_title) ?? "未命名动态";
-  return {
+  return withActivityDisplayText({
     id: `user_action:${requestedUsername}:${action.action_type ?? "unknown"}:${topicId ?? "no-topic"}:${
       postId ?? postNumber ?? occurredAt ?? "unknown"
     }`,
@@ -139,7 +140,7 @@ export function normalizeUserAction(usernameInput: Username, action: RawUserActi
     hidden: action.hidden === true,
     closed: action.closed === true,
     archived: action.archived === true
-  };
+  }, { title, topicTitle: title, excerpt: action.excerpt });
 }
 
 function actorUsernameForUserAction(kind: ActivityItem["kind"], requestedUsername: Username, action: RawUserAction): Username {
@@ -183,7 +184,7 @@ export function normalizeBoost(boost: RawBoost): ActivityItem {
   const actorUsername = normalizeOptionalUsername(readString(actor, "username")) ?? "unknown";
   const topicTitle = readString(post, "topic_title") ?? readString(post, "title") ?? "未命名主题";
   const boostText = plainTextFromHtmlish(boost.raw) ?? plainTextFromHtmlish(boost.cooked);
-  return {
+  return withActivityDisplayText({
     id: `boost:${boost.id ?? `${actorUsername}:${boost.post_id ?? boost.created_at ?? "unknown"}`}`,
     username: actorUsername,
     kind: "boost",
@@ -203,7 +204,7 @@ export function normalizeBoost(boost: RawBoost): ActivityItem {
     postId: readNumber(post.id) ?? readNumber(boost.post_id),
     categoryId: readNumber(post.category_id),
     boostText
-  };
+  }, { title: topicTitle, topicTitle, excerpt: readString(post, "excerpt"), boostText: [boost.raw, boost.cooked] });
 }
 
 export function normalizeReaction(reaction: RawReaction): ActivityItem {
@@ -213,7 +214,7 @@ export function normalizeReaction(reaction: RawReaction): ActivityItem {
   const actorUsername = normalizeOptionalUsername(readString(actor, "username")) ?? "unknown";
   const topicTitle = readString(post, "topic_title") ?? readNestedTopicTitle(post) ?? "未命名主题";
   const reactionValue = readString(reactionRecord, "reaction_value");
-  return {
+  return withActivityDisplayText({
     id: `reaction:${reaction.id ?? `${actorUsername}:${reaction.post_id ?? reaction.created_at ?? "unknown"}`}`,
     username: actorUsername,
     kind: "reaction",
@@ -234,7 +235,7 @@ export function normalizeReaction(reaction: RawReaction): ActivityItem {
     postNumber: readNumber(post.post_number),
     categoryId: readNumber(post.category_id),
     reactionValue
-  };
+  }, { title: topicTitle, topicTitle, excerpt: readString(post, "excerpt") });
 }
 
 export function sortActivityItems(items: ActivityItem[]): ActivityItem[] {

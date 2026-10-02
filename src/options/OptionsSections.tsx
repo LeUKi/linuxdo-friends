@@ -1,10 +1,15 @@
-import { useEffect, useState } from "react";
+import { EmojiCatalogSettings, emojiEntriesForRules } from "../app/EmojiCatalogSettings";
+import { useEmojiCatalog } from "../app/emojiCatalogStore";
+import { useEffect, useRef, useState } from "react";
 import type React from "react";
 import { DredgeRuleEditor } from "../app/DredgeRuleEditor";
 import { FriendCandidateList } from "../app/FriendManagement";
+import { OverlayPortal, OverlayScope } from "../app/FloatingLayer";
+import { useModalKeyboardFocus } from "../app/useModalKeyboardFocus";
 import type { FriendNoteSaveResult } from "../app/FriendNoteEditor";
 import { VersionDiagnostics } from "../app/VersionStatus";
-import { TIMED_ACTIVITY_REFRESH_INTERVAL_MINUTES_MAX, TIMED_ACTIVITY_REFRESH_INTERVAL_MINUTES_MIN } from "../shared/settingsLimits";
+import { DredgeIntervalInput } from "./DredgeIntervalInput";
+import { StopActivityControl } from "../app/StopActivityControl";
 import type { ActivityRefreshKind, AppState, BackgroundResponse, CloudArchiveLocalStateResult, CloudConfigViewState, FollowedUserInput, FriendProfileSummary, UpdateCheckState, Username } from "../shared/types";
 import { deriveFollowedCandidates, deriveFriendList } from "../popup/selectors";
 import { classNames } from "./classNames";
@@ -56,6 +61,7 @@ export function BasicSettingsSection({
   updateCheck: UpdateCheckState;
   updateSettings: UpdateSettings;
 }) {
+  const emojiCatalog = useEmojiCatalog();
   return (
     <div className={classNames("settings-card-list")}>
       <VersionDiagnostics now={now} onCheck={onCheckForUpdates} state={updateCheck} />
@@ -100,6 +106,7 @@ export function BasicSettingsSection({
       >
         <p className={classNames("settings-meta")}>页内跳转会优先使用当前 linux.do 标签页；不可用时仍打开新标签。</p>
       </SettingsCard>
+      <EmojiCatalogSettings {...emojiCatalog} />
     </div>
   );
 }
@@ -184,6 +191,7 @@ export function NotificationsSettingsSection({
   updateSettings: UpdateSettings;
 }) {
   const [telegramModalOpen, setTelegramModalOpen] = useState(false);
+  const telegramRestoreFocusRef = useRef<HTMLElement | null>(null);
   const [telegramDraftToken, setTelegramDraftToken] = useState("");
   const [telegramDraftChatId, setTelegramDraftChatId] = useState("");
   const telegramConfigured = Boolean(state.settings.telegramBotToken && state.settings.telegramChatId);
@@ -195,7 +203,8 @@ export function NotificationsSettingsSection({
     setTelegramDraftChatId(savedTelegramChatId);
   }
 
-  function openTelegramModal() {
+  function openTelegramModal(trigger?: HTMLElement) {
+    telegramRestoreFocusRef.current = trigger ?? null;
     resetTelegramDraft();
     setTelegramModalOpen(true);
   }
@@ -217,14 +226,12 @@ export function NotificationsSettingsSection({
     return onTestTelegram({ botToken: telegramDraftToken, chatId: telegramDraftChatId });
   }
 
-  useEffect(() => {
-    if (!telegramModalOpen) return undefined;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") closeTelegramModal();
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [savedTelegramChatId, savedTelegramToken, telegramModalOpen]);
+  const setTelegramDialogRef = useModalKeyboardFocus({
+    initialFocusSelector: "#tg-bot-token",
+    onKeyboardClose: closeTelegramModal,
+    open: telegramModalOpen,
+    restoreFocusRef: telegramRestoreFocusRef
+  });
 
   return (
     <div className={classNames("settings-card-list")}>
@@ -282,7 +289,7 @@ export function NotificationsSettingsSection({
             <strong>Telegram Bot</strong>
             <span>{telegramConfigured ? "已配置 Bot Token 和 Chat ID。" : "未配置 Bot Token 和 Chat ID。"}</span>
           </div>
-          <button className={classNames("small-action")} type="button" onClick={openTelegramModal}>
+          <button className={classNames("small-action")} type="button" onClick={(event) => openTelegramModal(event.currentTarget)}>
             配置
           </button>
         </div>
@@ -295,8 +302,10 @@ export function NotificationsSettingsSection({
         />
         {telegramMessage ? <p className={classNames("settings-meta")}>{telegramMessage}</p> : null}
         {telegramModalOpen ? (
-          <div className={classNames("modal-backdrop")} role="presentation">
-            <section className={classNames("modal telegram-config-modal")} role="dialog" aria-modal="true" aria-labelledby="telegram-config-title">
+          <OverlayPortal>
+            <div className={classNames("modal-backdrop")} role="presentation">
+            <section className={classNames("modal telegram-config-modal")} ref={setTelegramDialogRef} role="dialog" aria-modal="true" aria-labelledby="telegram-config-title">
+              <OverlayScope className="modal-overlay-host">
               <div className={classNames("modal-head")}>
                 <div>
                   <h2 id="telegram-config-title">Telegram Bot 配置</h2>
@@ -357,8 +366,10 @@ export function NotificationsSettingsSection({
                   取消
                 </button>
               </div>
+              </OverlayScope>
             </section>
-          </div>
+            </div>
+          </OverlayPortal>
         ) : null}
       </SettingsCard>
       <SettingsCard
@@ -374,22 +385,29 @@ export function NotificationsSettingsSection({
 export function LaoFindsSettingsSection({
   dredgeRulesLocked,
   dredgeRulesLockReason,
+  dredgeTogglesLocked,
+  runningActivity,
   now,
   onRemoveDredgeRule,
   onResetLaoFindsStartedAt,
   onUpsertDredgeRule,
+  onSetDredgeRuleEnabled,
   state,
   updateSettings
 }: {
   dredgeRulesLocked: boolean;
   dredgeRulesLockReason?: string;
+  dredgeTogglesLocked?: boolean;
+  runningActivity?: { runId?: string; taskId?: string };
   now: number;
   onRemoveDredgeRule: (id: string) => void;
   onResetLaoFindsStartedAt: () => void;
   onUpsertDredgeRule: Parameters<typeof DredgeRuleEditor>[0]["onUpsertRule"];
+  onSetDredgeRuleEnabled?: Parameters<typeof DredgeRuleEditor>[0]["onSetRuleEnabled"];
   state: AppState;
   updateSettings: UpdateSettings;
 }) {
+  const emojiCatalog = useEmojiCatalog();
   return (
     <div className={classNames("settings-card-list")}>
       <SettingsCard
@@ -405,7 +423,12 @@ export function LaoFindsSettingsSection({
             {state.settings.timedActivityRefreshEnabled ? "已启用" : "未启用"}
           </button>
         }
-      />
+      >
+        <div className="settings-running-activity">
+          {runningActivity ? <span role="status">正在打捞，停止后可修改规则。</span> : null}
+          <StopActivityControl active={Boolean(runningActivity)} runId={runningActivity?.runId} taskId={runningActivity?.taskId} />
+        </div>
+      </SettingsCard>
       <SettingsCard title="打捞设置">
         <div className={classNames("timed-settings-grid")}>
           <div className={classNames("settings-setting-row timed-setting-row")}>
@@ -432,26 +455,10 @@ export function LaoFindsSettingsSection({
               </button>
             </div>
           </div>
-          <div className={classNames("settings-setting-row timed-setting-row")}>
-            <div>
-              <strong>打捞间隔</strong>
-              <span>5 到 720 分钟。</span>
-            </div>
-            <input
-              className={classNames("timed-interval-input")}
-              type="number"
-              min={TIMED_ACTIVITY_REFRESH_INTERVAL_MINUTES_MIN}
-              max={TIMED_ACTIVITY_REFRESH_INTERVAL_MINUTES_MAX}
-              step={5}
-              value={state.settings.timedActivityRefreshIntervalMinutes}
-              onChange={(event) => {
-                const value = Number(event.currentTarget.value);
-                if (!Number.isFinite(value)) return;
-                void updateSettings({ timedActivityRefreshIntervalMinutes: value });
-              }}
-              aria-label="打捞间隔分钟"
-            />
-          </div>
+          <DredgeIntervalInput
+            minutes={state.settings.timedActivityRefreshIntervalMinutes}
+            onSave={(minutes) => updateSettings({ timedActivityRefreshIntervalMinutes: minutes })}
+          />
           <div className={classNames("settings-setting-row timed-setting-row")}>
             <div>
               <strong>打捞起点</strong>
@@ -464,8 +471,11 @@ export function LaoFindsSettingsSection({
         </div>
       </SettingsCard>
       <DredgeRuleEditor
+        emojiEntries={emojiEntriesForRules(state, emojiCatalog.catalog.entries)}
         locked={dredgeRulesLocked}
         lockReason={dredgeRulesLockReason}
+        togglesLocked={dredgeTogglesLocked}
+        onSetRuleEnabled={onSetDredgeRuleEnabled}
         rules={state.dredgeRules}
         state={state}
         onRemoveRule={onRemoveDredgeRule}

@@ -1,15 +1,17 @@
 import { nowIso } from "../shared/time";
-import type { ActivityItem, ActivityRefreshKind, AppState, LaoFindsItem, DredgeRule, DredgeRuleMode, Username } from "../shared/types";
+import type { ActivityItem, ActivityRefreshKind, AppState, LaoFindsItem, DredgeExpression, DredgeRule, DredgeRuleCase, DredgeRuleInput, DredgeRuleMode, Username } from "../shared/types";
 import { ALL_ACTIVITY_KINDS, normalizeActivityKinds, normalizeUsername } from "./friends";
+import { dredgeExpressionComparisonKey, evaluateDredgeExpression, evaluateDredgeExpressionWithTrace, legacyPatternsToExpression, validateDredgeExpression, type ExpressionTrace } from "./dredgeExpression";
+export { searchableTextForActivity } from "./dredgeExpression";
 
 export function normalizeDredgeRules(value: unknown, fallback: DredgeRule[] = []): DredgeRule[] {
-  if (!Array.isArray(value)) return [...fallback];
+  if (value === undefined) return [...fallback];
+  if (!Array.isArray(value)) throw new Error("打捞规则列表格式不正确。");
   const rules: DredgeRule[] = [];
   const seen = new Set<string>();
   for (const item of value) {
-    if (!isRecord(item)) continue;
     const rule = normalizeDredgeRule(item);
-    if (!rule || seen.has(rule.id)) continue;
+    if (seen.has(rule.id)) throw new Error(`打捞规则 ID 重复：${rule.id}`);
     seen.add(rule.id);
     rules.push(rule);
   }
@@ -36,26 +38,94 @@ export function normalizeLaoFindsItems(value: unknown): Record<string, LaoFindsI
   return items;
 }
 
-export function normalizeDredgeRule(value: Partial<DredgeRule> & { id?: string }, timestamp: string = nowIso()): DredgeRule | null {
-  if (value.schemaVersion !== 2) return null;
-  if (!isDredgeRuleMode(value.mode)) return null;
-  const patterns = normalizeDredgeRulePatterns(value.patterns);
-  if (!patterns.valid) return null;
+export function normalizeDredgeRule(value: unknown, timestamp: string = nowIso()): DredgeRule {
+  if (!isRecord(value)) throw new Error("打捞规则格式不正确。");
+  if (value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4) throw new Error("打捞规则版本不支持。");
+  if (!isDredgeRuleMode(value.mode)) throw new Error("打捞规则模式不正确。");
   const id = typeof value.id === "string" && value.id.trim() ? value.id.trim() : createDredgeRuleId(timestamp);
+  let cases: DredgeRuleCase[];
+  if (value.schemaVersion === 2) {
+    if (value.expression !== undefined) throw new Error("旧版打捞规则不能同时包含表达式。");
+    if (value.cases !== undefined) throw new Error("旧版打捞规则不能同时包含条件组。");
+    const kinds = normalizeActivityKinds(value.kinds, ALL_ACTIVITY_KINDS);
+    const patterns = normalizeDredgeRulePatterns(value.patterns);
+    if (!patterns.valid) throw new Error(`打捞规则正则表达式无效：${patterns.invalidPattern ?? "格式不正确"}`);
+    const expression = legacyPatternsToExpression(patterns.patterns, kinds);
+    cases = casesFromLegacyScope(id, kinds, expression);
+  } else if (value.schemaVersion === 3) {
+    if (value.patterns !== undefined) throw new Error("新版打捞规则不能同时包含旧版正则列表。");
+    if (value.cases !== undefined) throw new Error("规则不能同时包含旧版范围和条件组。");
+    const diagnostics = validateDredgeExpression(value.expression);
+    if (diagnostics.length > 0) throw new Error("打捞规则表达式无效。");
+    const expression = value.expression as DredgeExpression | null;
+    const kinds = normalizeActivityKinds(value.kinds, ALL_ACTIVITY_KINDS);
+    cases = casesFromLegacyScope(id, kinds, expression);
+  } else {
+    if (value.patterns !== undefined || value.kinds !== undefined || value.expression !== undefined) throw new Error("新版打捞规则不能同时包含旧版类型或表达式字段。");
+    cases = normalizeDredgeRuleCases(value.cases, timestamp);
+  }
   const createdAt = typeof value.createdAt === "string" && value.createdAt.trim() ? value.createdAt : timestamp;
   const name = typeof value.name === "string" && value.name.trim() ? value.name.trim() : createDredgeRuleDefaultName();
   return {
-    schemaVersion: 2,
+    schemaVersion: 4,
     id,
     name,
     enabled: value.enabled !== false,
     mode: value.mode,
-    usernames: normalizeRuleUsernames(value.usernames),
-    kinds: normalizeActivityKinds(value.kinds, ALL_ACTIVITY_KINDS),
-    patterns: patterns.patterns,
+    usernames: normalizeRuleUsernames(value.usernames, value.schemaVersion !== 4),
+    cases,
     createdAt,
     updatedAt: typeof value.updatedAt === "string" && value.updatedAt.trim() ? value.updatedAt : timestamp
   };
+}
+
+function casesFromLegacyScope(ruleId: string, kinds: readonly ActivityRefreshKind[], expression: DredgeExpression | null): DredgeRuleCase[] {
+  return kinds.map((kind, index) => ({
+    id: createMigratedDredgeRuleCaseId(ruleId, kind, index),
+    kind,
+    expression: cloneDredgeExpression(expression)
+  }));
+}
+
+function createMigratedDredgeRuleCaseId(ruleId: string, kind: ActivityRefreshKind, index: number): string {
+  return `dredge-case:${encodeURIComponent(ruleId)}:${kind}:${index}`;
+}
+
+export function createDredgeRuleCase(kind: ActivityRefreshKind, expression: DredgeExpression | null, timestamp: string = nowIso()): DredgeRuleCase {
+  return {
+    id: createDredgeRuleCaseId(kind, timestamp),
+    kind,
+    expression: cloneDredgeExpression(expression)
+  };
+}
+
+function cloneDredgeExpression(expression: DredgeExpression | null): DredgeExpression | null {
+  return expression === null ? null : structuredClone(expression);
+}
+
+export function createDredgeRuleCaseId(kind: ActivityRefreshKind, timestamp: string = nowIso()): string {
+  const random = Math.random().toString(36).slice(2, 8);
+  return `dredge-case:${kind}:${Date.parse(timestamp) || Date.now()}:${random}`;
+}
+
+function normalizeDredgeRuleCases(value: unknown, timestamp: string): DredgeRuleCase[] {
+  if (!Array.isArray(value)) throw new Error("打捞规则条件组格式不正确。");
+  const cases: DredgeRuleCase[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isRecord(item)) throw new Error("打捞规则条件组格式不正确。");
+    const kinds = normalizeActivityKinds([item.kind], []);
+    const kind = kinds[0];
+    if (!kind) throw new Error("打捞规则条件组类型不正确。");
+    const diagnostics = validateDredgeExpression(item.expression);
+    if (diagnostics.length > 0) throw new Error("打捞规则条件组表达式无效。");
+    const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : createDredgeRuleCaseId(kind, timestamp);
+    if (seen.has(id)) throw new Error(`打捞规则条件组 ID 重复：${id}`);
+    seen.add(id);
+    cases.push({ id, kind, expression: cloneDredgeExpression(item.expression as DredgeExpression | null) });
+  }
+  if (cases.length === 0) throw new Error("打捞规则至少需要一个条件组。");
+  return cases;
 }
 
 export function createDredgeRuleId(timestamp: string = nowIso()): string {
@@ -73,11 +143,28 @@ export function createDredgeRuleDefaultName(random: () => number = Math.random):
   return `打捞规则${suffix}`;
 }
 
-export function upsertDredgeRule(state: AppState, input: Partial<DredgeRule> & { id?: string }): AppState {
+export function upsertDredgeRule(state: AppState, input: DredgeRuleInput): AppState {
   const timestamp = nowIso();
   const existing = input.id ? state.dredgeRules.find((rule) => rule.id === input.id) : undefined;
-  const normalized = normalizeDredgeRule({ ...(existing ?? {}), ...input, updatedAt: timestamp }, timestamp);
-  if (!normalized) return state;
+  const patch = { ...(existing ?? {}), ...input, updatedAt: timestamp } as Record<string, unknown>;
+  if (input.patterns !== undefined) {
+    if (input.schemaVersion === 3 || input.schemaVersion === 4 || input.expression !== undefined || input.cases !== undefined) throw new Error("打捞规则不能同时包含表达式和旧版正则列表。");
+    patch.schemaVersion = 2;
+    delete patch.cases;
+    delete patch.expression;
+  } else if (input.schemaVersion === 2 && existing) {
+    patch.schemaVersion = 4;
+  } else if (input.cases !== undefined) {
+    patch.schemaVersion = 4;
+    delete patch.kinds;
+    delete patch.expression;
+  } else if (input.kinds !== undefined || input.expression !== undefined || input.schemaVersion === 3) {
+    patch.schemaVersion = 3;
+    if (input.kinds === undefined && existing) patch.kinds = dredgeRuleCaseKinds(existing.cases);
+    if (input.expression === undefined && existing) patch.expression = legacyExpressionFromExistingCases(existing.cases);
+    delete patch.cases;
+  }
+  const normalized = normalizeDredgeRule(patch, timestamp);
   const rules = existing
     ? state.dredgeRules.map((rule) => (rule.id === normalized.id ? normalized : rule))
     : [...state.dredgeRules, normalized];
@@ -197,9 +284,31 @@ function dredgeRuleSemanticChanged(existing: DredgeRule | undefined, next: Dredg
     existing.enabled !== next.enabled ||
     existing.mode !== next.mode ||
     !sameRuleUsernames(existing.usernames, next.usernames) ||
-    !sameStringList(existing.kinds, next.kinds) ||
-    !sameStringList(existing.patterns, next.patterns)
+    dredgeRuleCasesComparisonKey(existing.cases) !== dredgeRuleCasesComparisonKey(next.cases)
   );
+}
+
+export function dredgeRuleCasesComparisonKey(cases: readonly DredgeRuleCase[]): string {
+  const entries = cases.map((ruleCase) => ({
+    value: [ruleCase.kind, dredgeExpressionComparisonKey(ruleCase.expression)],
+    key: JSON.stringify([ruleCase.kind, dredgeExpressionComparisonKey(ruleCase.expression)])
+  }));
+  entries.sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+  return JSON.stringify(entries.map((entry) => entry.value));
+}
+
+export function dredgeRuleCaseKinds(cases: readonly DredgeRuleCase[]): ActivityRefreshKind[] {
+  return ALL_ACTIVITY_KINDS.filter((kind) => cases.some((ruleCase) => ruleCase.kind === kind));
+}
+
+function legacyExpressionFromExistingCases(cases: readonly DredgeRuleCase[]): DredgeExpression | null {
+  if (!cases.length) return null;
+  const first = cases[0].expression;
+  const firstKey = dredgeExpressionComparisonKey(first);
+  if (cases.every((ruleCase) => dredgeExpressionComparisonKey(ruleCase.expression) === firstKey)) {
+    return cloneDredgeExpression(first);
+  }
+  throw new Error("旧版打捞规则更新无法表示多个条件组的不同条件。");
 }
 
 function sameRuleUsernames(left: DredgeRule["usernames"], right: DredgeRule["usernames"]): boolean {
@@ -217,13 +326,78 @@ function parseTimestamp(value: unknown): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
+export type DredgeRuleConditions = Pick<DredgeRule, "usernames" | "cases">;
+
+export interface DredgeRuleCaseResult {
+  caseId: string;
+  kind: ActivityRefreshKind;
+  kindMatches: boolean;
+  skipped: boolean;
+  expressionResult: boolean | null;
+  trace: ExpressionTrace | null;
+  matches: boolean;
+}
+
+export interface DredgeRuleConditionResult {
+  matches: boolean;
+  userMatches: boolean;
+  kindMatches: boolean;
+  matchingCaseIds: string[];
+  expressionResult: boolean | null;
+  trace: ExpressionTrace | null;
+  caseResults: DredgeRuleCaseResult[];
+}
+
+export function evaluateDredgeRuleConditions(rule: DredgeRuleConditions, item: ActivityItem, options: { trace?: boolean } = {}): DredgeRuleConditionResult {
+  const userMatches = ruleUsernamesMatch(rule.usernames, item);
+  const matchingCases = isCollectableKind(item.kind) ? rule.cases.filter((ruleCase) => ruleCase.kind === item.kind) : [];
+  const kindMatches = matchingCases.length > 0;
+  if (!userMatches || !kindMatches) return { matches: false, userMatches, kindMatches, matchingCaseIds: [], expressionResult: null, trace: null, caseResults: [] };
+  let firstTrace: ExpressionTrace | null = null;
+  let firstExpressionResult: boolean | null = null;
+  const matchingCaseIds: string[] = [];
+  const caseResults: DredgeRuleCaseResult[] = [];
+  for (let index = 0; index < matchingCases.length; index += 1) {
+    const ruleCase = matchingCases[index];
+    const evaluated = options.trace ? evaluateDredgeExpressionWithTrace(ruleCase.expression, item) : null;
+    const expressionResult = evaluated ? evaluated.result : evaluateDredgeExpression(ruleCase.expression, item);
+    if (firstExpressionResult === null) firstExpressionResult = expressionResult;
+    if (!firstTrace && evaluated?.trace) firstTrace = evaluated.trace;
+    if (options.trace) {
+      caseResults.push({
+        caseId: ruleCase.id,
+        kind: ruleCase.kind,
+        kindMatches: true,
+        skipped: false,
+        expressionResult,
+        trace: evaluated?.trace ?? null,
+        matches: expressionResult
+      });
+    }
+    if (expressionResult) {
+      matchingCaseIds.push(ruleCase.id);
+      if (options.trace) {
+        for (const skippedCase of matchingCases.slice(index + 1)) {
+          caseResults.push({
+            caseId: skippedCase.id,
+            kind: skippedCase.kind,
+            kindMatches: true,
+            skipped: true,
+            expressionResult: null,
+            trace: null,
+            matches: false
+          });
+        }
+      }
+      return { matches: true, userMatches, kindMatches, matchingCaseIds, expressionResult, trace: evaluated?.trace ?? firstTrace, caseResults };
+    }
+  }
+  const matches = matchingCaseIds.length > 0;
+  return { matches, userMatches, kindMatches, matchingCaseIds, expressionResult: matches ? true : firstExpressionResult, trace: firstTrace, caseResults };
+}
+
 export function dredgeRuleMatches(rule: DredgeRule, item: ActivityItem): boolean {
-  if (!rule.enabled || !isCollectableKind(item.kind)) return false;
-  if (!rule.kinds.includes(item.kind)) return false;
-  if (!ruleUsernamesMatch(rule.usernames, item)) return false;
-  if (rule.patterns.length === 0 || !isDredgeRuleTextPatternKind(item.kind)) return true;
-  const text = searchableTextForActivity(item);
-  return rule.patterns.some((pattern) => regexMatches(pattern, text));
+  return rule.enabled && evaluateDredgeRuleConditions(rule, item).matches;
 }
 
 export function hasDredgeRuleTextPatternKind(kinds: readonly ActivityRefreshKind[]): boolean {
@@ -232,23 +406,6 @@ export function hasDredgeRuleTextPatternKind(kinds: readonly ActivityRefreshKind
 
 export function isDredgeRuleTextPatternKind(kind: ActivityRefreshKind): boolean {
   return kind === "topic" || kind === "reply" || kind === "boost";
-}
-
-export function searchableTextForActivity(item: ActivityItem): string {
-  return [
-    item.title,
-    item.topicTitle,
-    item.excerpt,
-    item.boostText,
-    item.reactionValue,
-    item.username,
-    item.actorUsername,
-    item.actorName,
-    item.targetUsername,
-    item.targetName
-  ]
-    .filter(Boolean)
-    .join(" ");
 }
 
 export interface DredgeRulePatternValidation {
@@ -267,7 +424,7 @@ export function normalizeDredgeRulePatterns(value: unknown): DredgeRulePatternVa
   const seen = new Set<string>();
   const patterns: string[] = [];
   for (const item of value) {
-    if (typeof item !== "string") continue;
+    if (typeof item !== "string") return { valid: false, patterns: [] };
     const pattern = item.trim();
     if (!pattern || seen.has(pattern)) continue;
     const error = validateDredgeRulePattern(pattern);
@@ -287,15 +444,10 @@ export function validateDredgeRulePattern(pattern: string): string | undefined {
   }
 }
 
-function regexMatches(pattern: string, text: string): boolean {
-  try {
-    return new RegExp(pattern, "i").test(text);
-  } catch {
-    return false;
+function normalizeRuleUsernames(value: unknown, emptyArrayAsAll = true): "all" | Username[] {
+  if (!emptyArrayAsAll && value !== "all" && (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !normalizeUsername(item)))) {
+    throw new Error("打捞规则必须明确选择动态来源用户。");
   }
-}
-
-function normalizeRuleUsernames(value: unknown): "all" | Username[] {
   if (value === "all" || value === undefined) return "all";
   if (!Array.isArray(value)) return "all";
   const seen = new Set<Username>();
@@ -307,7 +459,9 @@ function normalizeRuleUsernames(value: unknown): "all" | Username[] {
     seen.add(username);
     usernames.push(username);
   }
-  return usernames.length ? usernames : "all";
+  if (usernames.length) return usernames;
+  if (emptyArrayAsAll) return "all";
+  throw new Error("打捞规则至少需要选择一个动态来源用户。");
 }
 
 function ruleUsernamesMatch(usernames: "all" | Username[], item: ActivityItem): boolean {

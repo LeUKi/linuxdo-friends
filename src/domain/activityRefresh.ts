@@ -84,7 +84,7 @@ export function deriveTimedActivityRefreshScopes(state: AppState, mode: TimedAct
       if (!username || !state.friends[username]) continue;
       const allowedKinds = effectiveActivityKindsForFriend(state, username, "all");
       for (const kind of activityKindsForScope("all")) {
-        if (!rule.kinds.includes(kind) || !allowedKinds.includes(kind)) continue;
+        if (!rule.cases.some((ruleCase) => ruleCase.kind === kind) || !allowedKinds.includes(kind)) continue;
         const usernames = usernamesByKind.get(kind) ?? new Set<Username>();
         usernames.add(username);
         usernamesByKind.set(kind, usernames);

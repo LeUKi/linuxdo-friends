@@ -1,0 +1,16 @@
+.expression-drag-root, .expression-drag-group, .expression-sortable-item { min-width: 0; }
+.expression-drag-group, .expression-sortable-item { position: relative; }
+.expression-drag-group[data-drop-target] { outline: 2px solid var(--accent-border); outline-offset: 3px; border-radius: 6px; }
+.expression-drag-target-label { display: block; margin: 0 0 5px; color: var(--accent-text); font-size: 12px; }
+.expression-sortable-item[data-drag-source] { opacity: .35; }
+.expression-sortable-item[data-drop-before]::before, .expression-group-drop[data-drop-before]::before { content: ""; position: absolute; top: -3px; right: 0; left: 0; border-top: 2px solid var(--accent-text); pointer-events: none; }
+.expression-drag-handle { display: inline-flex; flex: 0 0 26px; align-items: center; justify-content: center; width: 26px; min-width: 26px; height: 36px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-muted); cursor: grab; touch-action: none; user-select: none; font-size: 22px; line-height: 1; }
+.expression-drag-handle:hover:not(:disabled), .expression-drag-handle:focus-visible { color: var(--accent-text); background: var(--accent-soft); }
+.expression-drag-handle:active:not(:disabled) { cursor: grabbing; }
+.expression-drag-handle:disabled { cursor: default; opacity: .4; }
+.expression-group-drop { position: relative; min-width: 0; height: 0; overflow: hidden; color: var(--text-muted); font-size: 11px; }
+.expression-group-drop[data-drop-available] { height: 24px; padding: 4px 8px; border-radius: 4px; overflow: visible; }
+.expression-group-drop[data-drop-before] { color: var(--accent-text); background: var(--accent-soft); }
+.expression-drag-overlay { display: flex; align-items: center; gap: 9px; max-width: min(420px, calc(100vw - 32px)); min-height: 40px; padding: 8px 12px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--surface); color: var(--text-strong); box-shadow: 0 5px 20px var(--shadow); font-size: 13px; overflow-wrap: anywhere; pointer-events: none; }
+.expression-drag-overlay > span { color: var(--accent-text); font-size: 22px; }
+@media (prefers-reduced-motion: reduce) { .expression-sortable-item { transition: none !important; } }

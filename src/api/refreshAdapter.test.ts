@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRefreshAdapter } from "./refreshAdapter";
+import { normalizeDredgeRule } from "../domain/laoFinds";
 import { defaultAppState } from "../domain/defaultState";
-import type { AppState, DredgeRule } from "../shared/types";
+import type { AppState, DredgeRule, LegacyDredgeRule } from "../shared/types";
 import { addFriendFromProfile, updateFriend, upsertFollowedUser } from "../domain/friends";
 
 describe("refresh adapter", () => {
@@ -485,6 +486,66 @@ describe("refresh adapter", () => {
     expect(progress.mock.calls.map(([step]) => step.kind)).toEqual(["topic", "reply", "boost", "reaction", "like"]);
   });
 
+  it.each(["headers", "body"])("times out a stalled activity %s without committing a partial scope", async (stage) => {
+    vi.useFakeTimers();
+    try {
+      const state = addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-28T00:00:00.000Z" });
+      const never = new Promise<Response>(() => undefined);
+      const stalledBody = new Response("{}");
+      vi.spyOn(stalledBody, "text").mockImplementation(() => new Promise(() => undefined));
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce(jsonResponse({ user_actions: [{ action_type: 4, topic_id: 1, title: "new" }] }))
+        .mockImplementationOnce(() => stage === "headers" ? never : Promise.resolve(stalledBody)) as unknown as typeof fetch;
+      const progress = vi.fn();
+      const started = vi.fn();
+      const task = createRefreshAdapter(fetchImpl).refreshFriendActivity(state, undefined, progress, { onRequestStart: started });
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await task;
+      expect(result.result).toMatchObject({ ok: false, reason: "timeout" });
+      expect(result.state).toBe(state);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(progress).toHaveBeenCalledTimes(1);
+      expect(started.mock.calls.map(([step]) => step.kind)).toEqual(["topic", "reply"]);
+      expect(vi.mocked(fetchImpl).mock.calls[1][1]?.signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a non-cooperative fetch and ignores its late reply", async () => {
+    const state = addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-28T00:00:00.000Z" });
+    let reply!: (response: Response) => void;
+    const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; })) as unknown as typeof fetch;
+    const controller = new AbortController();
+    const progress = vi.fn();
+    const events: string[] = [];
+    const adapter = createRefreshAdapter(fetchImpl, () => events.push("request"));
+    const task = adapter.refreshFriendActivity(state, undefined, progress, {
+      signal: controller.signal,
+      onRequestStart: () => events.push("start")
+    });
+    expect(events).toEqual(["start", "request"]);
+    controller.abort();
+    const result = await task;
+    expect(result).toMatchObject({ state, result: { ok: false, reason: "cancelled" } });
+    expect(result.state).toBe(state);
+    reply(jsonResponse({ user_actions: [] }));
+    await Promise.resolve();
+    expect(progress).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchImpl).mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+
+  it("does not request another type when cancelled after a completed endpoint", async () => {
+    const state = addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-28T00:00:00.000Z" });
+    const fetchImpl = vi.fn(async () => jsonResponse({ user_actions: [] })) as unknown as typeof fetch;
+    const controller = new AbortController();
+    const result = await createRefreshAdapter(fetchImpl).refreshFriendActivity(state, undefined, () => controller.abort(), { signal: controller.signal });
+    expect(result.result).toMatchObject({ ok: false, reason: "cancelled" });
+    expect(result.state).toBe(state);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("does not write a partial summary when a later endpoint fails", async () => {
     const state = {
       ...addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-28T00:00:00.000Z" }),
@@ -562,8 +623,8 @@ describe("refresh adapter", () => {
 
 });
 
-function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
-  return {
+function currentRule(patch: Partial<LegacyDredgeRule> = {}): DredgeRule {
+  return normalizeDredgeRule({
     schemaVersion: 2,
     id: "rule",
     name: "Rule",
@@ -575,7 +636,7 @@ function currentRule(patch: Partial<DredgeRule> = {}): DredgeRule {
     createdAt: "2026-06-28T00:00:00.000Z",
     updatedAt: "2026-06-28T00:00:00.000Z",
     ...patch
-  };
+  });
 }
 
 function jsonResponse(value: unknown): Response {

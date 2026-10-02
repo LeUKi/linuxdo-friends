@@ -37,11 +37,18 @@
       "run_at": "document_idle"
     }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": ["emoji/files/*"],
+      "matches": ["https://linux.do/*"]
+    }
+  ],
   "host_permissions": [
     "https://api.telegram.org/*",
     "https://api.github.com/*",
     "https://github-api.lafish.workers.dev/*",
     "https://linuxdo-cloud-save.lafish.workers.dev/*",
-    "https://linux.do/*"
+    "https://linux.do/*",
+    "https://linuxdo-uploads.s3.ldstatic.com/*"
   ]
 }

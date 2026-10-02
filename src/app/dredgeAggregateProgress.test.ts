@@ -42,6 +42,8 @@ describe("dredge aggregate progress", () => {
       total: 1,
       currentLabel: "回应 @neo",
       source: "existing_tab",
+      requestStartedAt: "2026-06-28T00:00:02.000Z",
+      phase: "request",
       startedAt: "2026-06-28T00:00:02.000Z",
       updatedAt: "2026-06-28T00:00:03.000Z"
     };
@@ -64,6 +66,9 @@ describe("dredge aggregate progress", () => {
       total: 2,
       trigger: "timed",
       currentLabel: "回应 @neo",
+      source: "existing_tab",
+      requestStartedAt: "2026-06-28T00:00:02.000Z",
+      phase: "request",
       timedRunId: "timed-run-1"
     });
   });

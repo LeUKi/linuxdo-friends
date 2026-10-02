@@ -125,7 +125,7 @@ function normalizeDayEntry(dateFallback: string, value: unknown): RequestStatsDa
 function normalizeFamilyCounts(value: unknown): Partial<Record<RequestStatsFamily, number>> {
   if (!isRecord(value)) return {};
   const next: Partial<Record<RequestStatsFamily, number>> = {};
-  for (const family of ["account", "following", "profile", "activity", "avatar"] as const) {
+  for (const family of ["account", "following", "profile", "activity", "avatar", "emoji"] as const) {
     const count = normalizeCount(value[family]);
     if (count > 0) next[family] = count;
   }

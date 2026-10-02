@@ -1,3 +1,4 @@
+import { OverlayProvider } from "../app/FloatingLayer";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { useAtom, useSetAtom } from "jotai";
@@ -18,6 +19,7 @@ import {
   observeSiteDataProgressAtom,
   removeFriendAtom,
   removeDredgeRuleAtom,
+  setDredgeRuleEnabledAtom,
   resetLaoFindsStartedAtAtom,
   resetExtensionAtom,
   siteDataProgressAtom,
@@ -26,6 +28,7 @@ import {
   updateCheckAtom,
   upsertDredgeRuleAtom
 } from "../state/atoms";
+import { loadTimedActivityRefreshSessionAtom, observeTimedActivityRefreshSessionAtom, timedActivityRefreshSessionAtom } from "../state/timedActivityRefreshAtoms";
 import { sendCommand } from "../messages/client";
 import { VersionBadge } from "../app/VersionStatus";
 import type {
@@ -79,6 +82,9 @@ function useCloudAuthStorageRefresh(
 export function OptionsApp() {
   const [state, setState] = useAtom(appStateAtom);
   const [siteDataProgress] = useAtom(siteDataProgressAtom);
+  const [timedSession] = useAtom(timedActivityRefreshSessionAtom);
+  const loadTimedSession = useSetAtom(loadTimedActivityRefreshSessionAtom);
+  const observeTimedSession = useSetAtom(observeTimedActivityRefreshSessionAtom);
   const [updateCheck] = useAtom(updateCheckAtom);
   const addFriendFromKnownUser = useSetAtom(addFriendFromKnownUserAtom);
   const loadState = useSetAtom(loadStateAtom);
@@ -95,6 +101,7 @@ export function OptionsApp() {
   const observeSiteDataProgress = useSetAtom(observeSiteDataProgressAtom);
   const removeFriend = useSetAtom(removeFriendAtom);
   const removeDredgeRule = useSetAtom(removeDredgeRuleAtom);
+  const setDredgeRuleEnabled = useSetAtom(setDredgeRuleEnabledAtom);
   const resetLaoFindsStartedAt = useSetAtom(resetLaoFindsStartedAtAtom);
   const resetExtension = useSetAtom(resetExtensionAtom);
   const syncFollows = useSetAtom(syncFollowsAtom);
@@ -120,13 +127,19 @@ export function OptionsApp() {
   const requestStatsView = deriveRequestStatsView(state.requestStats, new Date(relativeNow));
   const cloudBinding = cloudArchiveState?.binding.bound ? cloudArchiveState.binding : cloudState?.binding.bound ? cloudState.binding : null;
   const cloudBound = cloudBinding != null;
-  const dredgeRulesLocked = state.settings.timedActivityRefreshEnabled || (siteDataProgress?.taskType === "activity" && siteDataProgress.status === "running");
+  const dredgeTogglesLocked = Boolean(timedSession.activeRunId) || (siteDataProgress?.taskType === "activity" && siteDataProgress.status === "running");
+  const dredgeRulesLocked = state.settings.timedActivityRefreshEnabled || dredgeTogglesLocked;
   const dredgeRulesLockReason =
-    siteDataProgress?.taskType === "activity" && siteDataProgress.status === "running"
-      ? "刷新动态运行中，完成后可修改规则。"
+    dredgeTogglesLocked
+      ? "整轮打捞运行中，完成后可启停规则。"
       : state.settings.timedActivityRefreshEnabled
-        ? "关闭自动捞料后可修改规则。"
+        ? "自动捞料空闲时可直接启停；修改条件请先关闭自动捞料。"
         : undefined;
+
+  useEffect(() => {
+    void loadTimedSession();
+    return observeTimedSession();
+  }, [loadTimedSession, observeTimedSession]);
 
   useEffect(() => {
     void loadState();
@@ -227,6 +240,7 @@ export function OptionsApp() {
     }
     const response = await sendCommand<typeof state>({ type: "updateSettings", settings: patch });
     if (response.ok) setState(response.data);
+    else if (patch.timedActivityRefreshIntervalMinutes !== undefined) throw new Error(response.error);
   }
 
   async function handleResetLaoFindsStartedAt() {
@@ -506,6 +520,9 @@ export function OptionsApp() {
             <LaoFindsSettingsSection
               dredgeRulesLocked={dredgeRulesLocked}
               dredgeRulesLockReason={dredgeRulesLockReason}
+              dredgeTogglesLocked={dredgeTogglesLocked}
+              runningActivity={dredgeTogglesLocked ? { runId: timedSession.activeRunId ?? (siteDataProgress?.taskType === "activity" ? siteDataProgress.timedRunId : undefined), taskId: siteDataProgress?.taskType === "activity" ? siteDataProgress.taskId : undefined } : undefined}
+              onSetDredgeRuleEnabled={setDredgeRuleEnabled}
               now={relativeNow}
               onRemoveDredgeRule={(id) => void removeDredgeRule(id)}
               onResetLaoFindsStartedAt={() => void handleResetLaoFindsStartedAt()}
@@ -551,5 +568,5 @@ export function OptionsApp() {
 
 const rootElement = document.getElementById("root");
 if (rootElement) {
-  createRoot(rootElement).render(<OptionsApp />);
+  createRoot(rootElement).render(<OverlayProvider><OptionsApp /></OverlayProvider>);
 }

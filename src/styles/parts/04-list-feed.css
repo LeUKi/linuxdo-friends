@@ -387,8 +387,8 @@
   z-index: 5;
   top: calc(100% + 4px);
   display: grid;
-  width: max(var(--filter-menu-width, 220px), 100%);
-  max-width: min(calc(100vw - 24px), calc(100cqw - 24px));
+  width: var(--filter-menu-width, 220px);
+  max-width: calc(100vw - 16px);
   max-height: var(--filter-menu-max-height, 230px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -400,13 +400,13 @@
   box-shadow: 0 10px 24px var(--shadow);
 }
 
-.filter-popover-kind .filter-popover-menu {
+.filter-popover-menu-kind {
   --filter-menu-width: 200px;
   --filter-menu-max-height: min(320px, calc(100dvh - 160px), calc(100vh - 160px));
   left: 0;
 }
 
-.filter-popover-user .filter-popover-menu {
+.filter-popover-menu-user {
   --filter-menu-width: 220px;
   --filter-menu-max-height: min(460px, calc(100dvh - 160px), calc(100vh - 160px));
   right: 0;

@@ -6,6 +6,9 @@ import { isValidRefreshIntervalMinutes, isValidTimedActivityRefreshIntervalMinut
 import type { AppState, RefreshSettings } from "../shared/types";
 
 export const APP_STATE_STORAGE_KEY = "linuxdoFriendsState";
+export const DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY = "linuxdoFriendsStateBeforeDredgeExpressionMigration";
+
+const migrationFlights = new WeakMap<ChromeLikeStorage, Promise<void>>();
 
 type ChromeLikeStorage = {
   get(key: string): Promise<Record<string, unknown>>;
@@ -23,9 +26,33 @@ export async function loadState(storage: ChromeLikeStorage | null = hasChromeSto
   return mergeState(stored);
 }
 
+export function ensureStateMigration(storage: ChromeLikeStorage | null = hasChromeStorage() ? chrome.storage.local : null): Promise<void> {
+  if (!storage) return Promise.resolve();
+  const existing = migrationFlights.get(storage);
+  if (existing) return existing;
+  const migration = migrateStoredState(storage);
+  migrationFlights.set(storage, migration);
+  void migration.catch(() => {
+    if (migrationFlights.get(storage) === migration) migrationFlights.delete(storage);
+  });
+  return migration;
+}
+
+async function migrateStoredState(storage: ChromeLikeStorage): Promise<void> {
+  const result = await storage.get(APP_STATE_STORAGE_KEY);
+  const stored = result[APP_STATE_STORAGE_KEY] as Partial<AppState> | undefined;
+  const normalized = mergeState(stored);
+  const rawRules = stored?.dredgeRules as unknown;
+  if (!Array.isArray(rawRules) || !rawRules.some((rule) => typeof rule === "object" && rule !== null && (rule.schemaVersion === 2 || rule.schemaVersion === 3))) return;
+  await storage.set({
+    [DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY]: stored,
+    [APP_STATE_STORAGE_KEY]: { ...stored, dredgeRules: normalized.dredgeRules }
+  });
+}
+
 export async function saveState(state: AppState, storage: ChromeLikeStorage | null = hasChromeStorage() ? chrome.storage.local : null): Promise<void> {
   if (!storage) return;
-  await storage.set({ [APP_STATE_STORAGE_KEY]: state });
+  await storage.set({ [APP_STATE_STORAGE_KEY]: { ...state, dredgeRules: normalizeDredgeRules(state.dredgeRules) } });
 }
 
 export async function updateState(

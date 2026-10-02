@@ -96,6 +96,8 @@ export function aggregateProgressSnapshotFromState(
       total: aggregate.run.total,
       currentLabel: progress?.currentLabel ?? aggregate.currentLabel,
       source: progress?.source ?? aggregate.source,
+      requestStartedAt: progress?.requestStartedAt,
+      phase: progress?.phase,
       startedAt: aggregate.run.startedAt,
       updatedAt: progress?.updatedAt ?? aggregate.updatedAt
     }

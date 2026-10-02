@@ -49,7 +49,7 @@ export function normalizeSiteDataProgress(value: unknown): SiteDataTaskProgress 
   if (
     typeof value.taskId !== "string" ||
     (value.taskType !== "activity" && value.taskType !== "profiles") ||
-    (value.status !== "running" && value.status !== "success" && value.status !== "error") ||
+    (value.status !== "running" && value.status !== "success" && value.status !== "error" && value.status !== "cancelled") ||
     typeof value.completed !== "number" ||
     typeof value.total !== "number" ||
     typeof value.startedAt !== "string" ||
@@ -80,6 +80,9 @@ export function normalizeSiteDataProgress(value: unknown): SiteDataTaskProgress 
       completed: value.completed,
       total: value.total,
       currentLabel: optionalString(value.currentLabel),
+      requestStartedAt: validTimestamp(value.requestStartedAt),
+      cancellationWarning: optionalString(value.cancellationWarning),
+      phase: value.phase === "request" || value.phase === "notifications" ? value.phase : undefined,
       source: normalizeRefreshSource(value.source),
       startedAt: value.startedAt,
       updatedAt: value.updatedAt,
@@ -130,17 +133,22 @@ function normalizeSiteDataTaskTrigger(value: unknown) {
 
 function normalizeRetiredReason(value: unknown) {
   if (value === undefined) return undefined;
-  return value === "timed_disabled" ? value : undefined;
+  return value === "timed_disabled" || value === "user_cancelled" ? value : undefined;
 }
 
 function isValidProgressOwnership(trigger: "manual" | "timed" | null | undefined, timedRunId: string | undefined) {
   if (trigger === null) return false;
   if (trigger === "timed") return typeof timedRunId === "string" && timedRunId.trim().length > 0;
+  if (trigger === "manual") return timedRunId === undefined || timedRunId.trim().length > 0;
   return timedRunId === undefined;
 }
 
 function optionalString(value: unknown) {
   return typeof value === "string" ? value : undefined;
+}
+
+function validTimestamp(value: unknown) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
 function isUsernameList(value: unknown): value is string[] {

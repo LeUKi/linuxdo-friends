@@ -74,6 +74,34 @@ describe("response classifier", () => {
       reason: "invalid_response"
     });
   });
+
+  it.each([
+    '<script src="/cdn-cgi/challenge-platform/scripts/precursor/main.js"></script>',
+    '<script src="/cdn-cgi/challenge-platform/h/g/jsd/r/abc123"></script>',
+    '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script><input id="cf-chl-widget-1_response" name="cf-turnstile-response">',
+    '<article>cf-mitigated challenge-error-text Enable JavaScript and cookies /cdn-cgi/challenge-platform/</article>',
+    '<pre>&lt;span id="challenge-error-text"&gt;&lt;/span&gt;</pre>',
+    '<!-- <title>Just a moment...</title><span id="challenge-error-text"></span> -->',
+    '<script>const example = `<span id="challenge-error-text"></span><title>Just a moment...</title>`;</script>',
+    '<textarea><span id="challenge-error-text"></span><title>Just a moment...</title></textarea>',
+    '<div data-example="challenge-error-text">普通正文</div>',
+    '<script data-example="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>'
+  ])("does not misclassify normal HTML containing %s", async (body) => {
+    const html = `<html><head><title>LINUX DO</title></head><body>${body}</body></html>`;
+    expect(looksLikeChallengeHtml(html, "text/html")).toBe(false);
+    const result = await classifyFetchResponse(new Response(html, { status: 403, headers: { "content-type": "text/html" } }));
+    expect(result).toMatchObject({ ok: false, reason: "blocked" });
+  });
+
+  it.each([
+    '<title>Just a moment…</title>',
+    '<main id="challenge-running"></main>',
+    "<span id='challenge-error-text'></span>",
+    '<form action="/cdn-cgi/challenge-platform/h/g/flow/ov1"></form>',
+    '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>'
+  ])("recognizes explicit challenge markup %s without relying on body text", (markup) => {
+    expect(looksLikeChallengeHtml(`<html>${markup}</html>`, "text/html")).toBe(true);
+  });
 });
 
 function jsonResponse(value: unknown): Response {

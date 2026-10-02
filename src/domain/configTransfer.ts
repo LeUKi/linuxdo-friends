@@ -7,7 +7,7 @@ import { isValidRefreshIntervalMinutes, isValidTimedActivityRefreshIntervalMinut
 import { nowIso } from "../shared/time";
 import type { AppState, ConfigExportFile, ConfigExportSettings, FriendUser, DredgeRule, RefreshSettings } from "../shared/types";
 
-export const CONFIG_EXPORT_SCHEMA_VERSION = 1;
+export const CONFIG_EXPORT_SCHEMA_VERSION = 3;
 export const CONFIG_EXPORT_SOURCE = "linuxdo-friends";
 export type ConfigExportSchemaVersion = typeof CONFIG_EXPORT_SCHEMA_VERSION;
 
@@ -73,14 +73,16 @@ export function applyConfigImport(file: ConfigExportFile, importedAt: string = n
 function normalizeConfigFile(value: unknown): ConfigExportFile {
   if (!isRecord(value)) throw new Error("配置文件结构不正确。");
   switch (value.schemaVersion) {
+    case 1:
+    case 2:
     case CONFIG_EXPORT_SCHEMA_VERSION:
-      return normalizeConfigFileV1(value);
+      return normalizeSupportedConfigFile(value);
     default:
       throw new Error("配置文件版本不支持。");
   }
 }
 
-function normalizeConfigFileV1(value: Record<string, unknown>): ConfigExportFile {
+function normalizeSupportedConfigFile(value: Record<string, unknown>): ConfigExportFile {
   if (value.source !== CONFIG_EXPORT_SOURCE) throw new Error("配置文件来源不正确。");
   if (typeof value.exportedAt !== "string" || !value.exportedAt.trim()) throw new Error("配置文件缺少导出时间。");
   if (!isRecord(value.friends)) throw new Error("配置文件缺少佬朋友配置。");

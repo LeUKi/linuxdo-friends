@@ -10,7 +10,8 @@ import {
   orderFollowedCandidates,
   syntheticFriendCandidate
 } from "../popup/selectors";
-import { eventHappenedInside } from "./activityLinks";
+import { createPortal } from "react-dom";
+import { useAnchoredLayer } from "./FloatingLayer";
 import { kindIcon, kindText } from "./activityKinds";
 import { UserIdentityRow } from "./UserIdentityRow";
 import { FriendNoteDialog, FriendNoteEditButton, FriendNotePreview, type FriendNoteSaveResult } from "./FriendNoteEditor";
@@ -25,28 +26,10 @@ export function ActivityScopeSelect({
   value: ActivityRefreshKind[];
 }) {
   const [open, setOpen] = useState(false);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const layer = useAnchoredLayer({ open, onOpenChange: setOpen, minWidth: 176, maxWidth: 220, maxHeight: 340 });
   const selectedKinds = useMemo(() => ALL_ACTIVITY_KINDS.filter((kind) => value.includes(kind)), [value]);
 
-  useEffect(() => {
-    if (!open) return;
-    function handlePointerDown(event: PointerEvent) {
-      if (popoverRef.current && !eventHappenedInside(event, popoverRef.current)) {
-        setOpen(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
 
   function toggleKind(kind: ActivityRefreshKind) {
     if (selectedKinds.includes(kind)) {
@@ -59,13 +42,16 @@ export function ActivityScopeSelect({
   const triggerLabel = `视奸范围：${scopeSummary(selectedKinds)}`;
 
   return (
-    <div className="scope-select" ref={popoverRef}>
+    <div className="scope-select">
       <button
         className="scope-select-trigger"
+        ref={layer.refs.setReference}
         type="button"
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
+        aria-controls={open ? layer.id : undefined}
+        aria-haspopup="dialog"
         aria-label={triggerLabel}
         title={triggerLabel}
       >
@@ -82,8 +68,8 @@ export function ActivityScopeSelect({
         </span>
         <ChevronDown className="scope-trigger-arrow" size={12} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className="scope-select-menu">
+      {open && layer.portalTarget ? createPortal(
+        <div className="scope-select-menu" id={layer.id} role="dialog" aria-label="选择视奸范围" ref={layer.refs.setFloating} style={layer.floatingStyles}>
           <div className="scope-select-actions">
             <button type="button" onClick={() => onChange(ALL_ACTIVITY_KINDS)}>
               全选
@@ -102,7 +88,7 @@ export function ActivityScopeSelect({
               </button>
             );
           })}
-        </div>
+        </div>, layer.portalTarget
       ) : null}
     </div>
   );
@@ -145,6 +131,7 @@ export function FriendCandidateList({
   const [lookupErrors, setLookupErrors] = useState<Record<Username, string>>({});
   const [lookupPending, setLookupPending] = useState<Username | null>(null);
   const [editingNoteUsername, setEditingNoteUsername] = useState<Username | null>(null);
+  const noteDialogRestoreFocusRef = useRef<HTMLElement | null>(null);
   const baseCandidates = useMemo(() => mergeFriendCandidates(friends, candidates), [candidates, friends]);
   const [snapshotOrder] = useState(() => baseCandidates.map((candidate) => candidate.user.username));
   const orderedCandidates = useMemo(() => orderFollowedCandidates(baseCandidates, snapshotOrder), [baseCandidates, snapshotOrder]);
@@ -178,6 +165,11 @@ export function FriendCandidateList({
   useEffect(() => {
     if (editingNoteUsername && !editingFriend) setEditingNoteUsername(null);
   }, [editingFriend, editingNoteUsername]);
+
+  function openNoteEditor(username: Username, trigger: HTMLElement) {
+    noteDialogRestoreFocusRef.current = trigger;
+    setEditingNoteUsername(username);
+  }
 
   async function handleLookup(usernameInput: Username) {
     const username = normalizeUsername(usernameInput);
@@ -225,7 +217,7 @@ export function FriendCandidateList({
               lookupVerified={Boolean(lookupProfiles[candidate.user.username])}
               mode={mode}
               onAdd={(user) => onAdd(user, lookupProfiles[user.username])}
-              onEditNote={onUpdateNote ? setEditingNoteUsername : undefined}
+              onEditNote={onUpdateNote ? openNoteEditor : undefined}
               onLookup={handleLookup}
               onRemove={onRemove}
               onUpdateScope={onUpdateScope}
@@ -242,6 +234,7 @@ export function FriendCandidateList({
           username={editingFriend.username}
           onClose={() => setEditingNoteUsername(null)}
           onSave={(note) => onUpdateNote(editingFriend.username, note)}
+          restoreFocusRef={noteDialogRestoreFocusRef}
         />
       ) : null}
     </div>
@@ -271,7 +264,7 @@ function CandidateAction({
   lookupVerified: boolean;
   mode: "light" | "full";
   onAdd: (user: FollowedUserInput) => void;
-  onEditNote?: (username: Username) => void;
+  onEditNote?: (username: Username, trigger: HTMLElement) => void;
   onLookup: (username: Username) => void;
   onRemove?: (username: Username) => void;
   onUpdateScope?: (username: Username, activityKinds: ActivityRefreshKind[]) => void;
@@ -286,7 +279,7 @@ function CandidateAction({
           <FriendNoteEditButton
             disabled={disabled}
             note={note}
-            onClick={() => onEditNote?.(candidate.user.username)}
+            onClick={(event) => onEditNote?.(candidate.user.username, event.currentTarget)}
             showNoteTooltip
             tooltipPortalTarget={tooltipPortalTarget}
             username={candidate.user.username}
@@ -302,7 +295,7 @@ function CandidateAction({
         <FriendNoteEditButton
           disabled={disabled}
           note={note}
-          onClick={() => onEditNote?.(candidate.user.username)}
+          onClick={(event) => onEditNote?.(candidate.user.username, event.currentTarget)}
           tooltipPortalTarget={tooltipPortalTarget}
           username={candidate.user.username}
         />

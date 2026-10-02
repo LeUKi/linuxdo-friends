@@ -1,3 +1,16 @@
+import { ActivityRequestError, activityRequestFailure, runActivityRequest } from "../shared/activityRequest";
+import { createDredgeRunCoordinator } from "./dredgeRunCoordinator";
+import { fetchEmojiCatalog } from "../api/emojiCatalog";
+import { getBundledEmojiByUrl } from "../domain/bundledEmoji";
+import { emojiCatalogWithBundledFallback } from "../domain/emojiCatalogView";
+import { createEmojiImageRequester } from "./emojiImageRequest";
+import { createEmojiImageService, EMOJI_IMAGE_ALARM } from "./emojiImages";
+import { emojiImageStore } from "../storage/emojiImageStorage";
+import { assertCachedEmojiImageSender, getCachedEmojiImage } from "./cachedEmojiImage";
+import { EMOJI_RESOURCE_CHANGED_MESSAGE, selectEmojiResourceChanges } from "../storage/emojiResourceEvents";
+import { loadEmojiImageProgress, saveEmojiImageProgress } from "../storage/emojiImageProgressStorage";
+import { createEmojiCatalogService, EMOJI_CATALOG_ALARM } from "./emojiCatalog";
+import { loadEmojiCatalog, saveEmojiCatalog } from "../storage/emojiCatalogStorage";
 import { createRefreshAdapter } from "../api/refreshAdapter";
 import { sortActivityItems } from "../domain/activity";
 import { sendLaoFindsTelegramNotifications, sendTelegramMessage, type LaoFindsNotificationSource } from "../domain/telegramNotify";
@@ -71,6 +84,7 @@ import type {
   ContentScriptActivityResponse,
   ContentScriptAvatarResponse,
   ContentScriptCurrentAccountResponse,
+  ContentScriptEmojiResponse,
   ContentScriptFollowingResponse,
   ContentScriptNavigationResponse,
   ContentScriptHeartbeatMessage,
@@ -99,14 +113,18 @@ import { PAGE_SCRIPT_STATUS_STORAGE_KEY, savePageScriptStatusState } from "../st
 import {
   isStaleRunningSiteDataProgress,
   SITE_DATA_PROGRESS_STORAGE_KEY,
-  saveSiteDataProgressState
+  saveSiteDataProgressState,
+  loadSiteDataProgressState
 } from "../storage/siteDataProgressStorage";
 import {
+  claimTimedActivityRefreshController,
+  registerTimedActivityRefreshSurface,
+  unregisterTimedActivityRefreshSurface,
   invalidateTimedActivityNoTargetSessionState,
   loadTimedActivityRefreshSessionState,
   patchTimedActivityRefreshSessionState
 } from "../storage/timedActivityRefreshSessionStorage";
-import { loadState, saveState } from "../storage/storage";
+import { loadState, saveState, ensureStateMigration, DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY } from "../storage/storage";
 import { UPDATE_CHECK_STORAGE_KEY, loadUpdateCheckState, saveUpdateCheckState } from "../storage/updateCheckStorage";
 import { allUiSceneStorageKeys } from "../storage/uiSceneStorage";
 
@@ -116,33 +134,138 @@ interface ActiveSiteDataTask {
   trigger?: SiteDataTaskTrigger;
   timedRunId?: string;
   promise: Promise<BackgroundResponse>;
+  controller: AbortController;
   progress?: SiteDataTaskProgress;
 }
 
-type SiteDataTaskContext = Pick<ActiveSiteDataTask, "taskId" | "generation" | "trigger" | "timedRunId">;
+type SiteDataTaskContext = Pick<ActiveSiteDataTask, "taskId" | "generation" | "trigger" | "timedRunId" | "controller">;
 type SiteDataTaskOwnership = Pick<ActiveSiteDataTask, "trigger" | "timedRunId">;
 type RequestStatsCounter = ReturnType<typeof createRequestStatsCounter>;
 
 let activeSiteDataTask: ActiveSiteDataTask | null = null;
+const notificationControllers = new Map<string, AbortController>();
 let activeUpdateCheck: Promise<UpdateCheckState> | null = null;
 let lastSiteDataProgress: SiteDataTaskProgress | null = null;
 let stateWriteGeneration = 0;
+const dredgeRuns = createDredgeRunCoordinator({
+  loadState,
+  loadSession: loadTimedActivityRefreshSessionState,
+  patchSession: patchTimedActivityRefreshSessionState,
+  claim: claimTimedActivityRefreshController,
+  isRequestRunning: () => { releaseStaleActiveSiteDataTask(); return Boolean(activeSiteDataTask); },
+  retire: retireDredgeRunTask
+});
 const pageScriptHeartbeats = new Map<number, PageScriptHeartbeat>();
+const pageScriptRepairs = new Map<number, Promise<PageRepairResult>>();
+const pageNavigationRevisions = new Map<number, number>();
+const pendingPageRecovery = new Set<number>();
+const PAGE_SCRIPT_PROBE_TIMEOUT_MS = 2_000;
 let activePageScriptTabId: number | undefined;
 const CLOUD_AUTH_VERIFIER_STORAGE_KEY = "linuxdoFriendsCloudAuthVerifier";
 const CLOUD_AUTH_WINDOW_STORAGE_KEY = "linuxdoFriendsCloudAuthWindowId";
+const DREDGE_RUN_LEASE_ALARM = "linuxdoFriends.dredgeRunLease";
 const REQUEST_STATS_AUTO_SYNC_ALARM_NAME = "linuxdoFriends.requestStatsAutoSync";
 const REQUEST_STATS_AUTO_SYNC_PERIOD_MINUTES = 24 * 60;
 const LAO_FINDS_NOTIFICATION_ID_PREFIX = "linuxdoFriends.laoFinds.";
 const TARGET_BROWSER = __TARGET_BROWSER__;
 
+let activeAppCommands = 0;
+const emojiConcurrentCommands = new Set<BackgroundCommand["type"]>([
+  "getState", "getSiteDataProgress", "getPageScriptStatus", "getUpdateCheck", "getCloudArchiveLocalState",
+  "exportConfig", "openOptionsPage", "openSidePanel", "openLinuxDoHome", "openActivityLink", "activateLinuxDoPageTab", "repairLinuxDoPageScript",
+  "sessionStorageGet", "sessionStorageSet", "sessionStorageRemove"
+]);
+let stateMigrationReady = ensureStateMigration();
+void stateMigrationReady.catch(() => undefined);
+let resettingEmojiImages = false;
+const requestEmojiImage = createEmojiImageRequester({
+  candidateTabIds: linuxDoTabCandidateIds,
+  sendMessage: (tabId, command) => chrome.tabs.sendMessage(tabId, command)
+});
+const emojiImages = createEmojiImageService({
+  catalog: async () => emojiCatalogWithBundledFallback(await loadEmojiCatalog()),
+  isBundled: (url) => Boolean(getBundledEmojiByUrl(url)),
+  loadProgress: loadEmojiImageProgress,
+  saveProgress: saveEmojiImageProgress,
+  store: emojiImageStore,
+  fetchImage: requestEmojiImage,
+  schedule: async (when) => { await chrome.alarms?.create(EMOJI_IMAGE_ALARM, { when }); },
+  cancelSchedule: async () => { await chrome.alarms?.clear(EMOJI_IMAGE_ALARM); }
+});
+const emojiCatalog = createEmojiCatalogService({
+  load: loadEmojiCatalog,
+  save: saveEmojiCatalog,
+  request: () => fetchEmojiCatalog(),
+  requestFromPage: requestEmojiCatalogFromPage,
+  isBusy: () => activeAppCommands > 0 || activeSiteDataTask !== null,
+  recordAttempts: async (attemptedAts) => {
+    if (!attemptedAts.length) return;
+    await dredgeRuns.serialize(async () => {
+      let state = await loadState();
+      for (const at of attemptedAts) state = recordRequestAttempts(state, { family: "emoji", count: 1, at: new Date(at) });
+      await saveState(state);
+    });
+  },
+  schedule: async (when) => { await chrome.alarms?.create(EMOJI_CATALOG_ALARM, { when }); },
+  requestStarted: async () => { if (!resettingEmojiImages) await emojiImages.catalogStarted(); },
+  updated: async (catalog) => {
+    if (resettingEmojiImages) return;
+    if (catalog.lastError) await emojiImages.catalogFailed(catalog.lastError);
+    await emojiImages.start();
+  }
+});
+registerEmojiCatalogListeners();
+void stateMigrationReady.then(reconcileEmojiCaches).catch(() => undefined);
+
+async function reconcileEmojiCaches() {
+  if (resettingEmojiImages) return;
+  await Promise.all([emojiCatalog.reconcile(), emojiImages.reconcile()]);
+}
+
+function registerEmojiCatalogListeners() {
+  chrome.alarms?.onAlarm?.addListener?.((alarm) => {
+    if (alarm.name === DREDGE_RUN_LEASE_ALARM) {
+      void stateMigrationReady.then(() => dredgeRuns.serialize(async () => {
+        if ((await dredgeRuns.reconcile()).activeRunId) await chrome.alarms?.create(DREDGE_RUN_LEASE_ALARM, { when: Date.now() + 31_000 });
+      })).catch(() => undefined);
+    }
+    if (alarm.name === EMOJI_CATALOG_ALARM) {
+      void stateMigrationReady.then(() => emojiCatalog.refresh({ pageReady: freshReadyHeartbeats().length > 0 })).catch(() => undefined);
+    }
+    if (alarm.name === EMOJI_IMAGE_ALARM && !resettingEmojiImages) {
+      void stateMigrationReady.then(() => emojiImages.start({ pageReady: freshReadyHeartbeats().length > 0 })).catch(() => undefined);
+    }
+  });
+  chrome.runtime?.onStartup?.addListener?.(() => {
+    void stateMigrationReady.then(reconcileEmojiCaches).catch(() => undefined);
+  });
+}
+
+async function sendExtractEmojisMessage(tabId: number): Promise<ContentScriptEmojiResponse> {
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { type: "linuxdoFriends.extractEmojis" }) as ContentScriptEmojiResponse | undefined;
+    return response ?? { ok: false, reason: "unavailable", error: "页面脚本暂不可用。" };
+  } catch {
+    return { ok: false, reason: "unavailable", error: "页面脚本暂不可用。" };
+  }
+}
+
+async function requestEmojiCatalogFromPage(): Promise<ContentScriptEmojiResponse | null> {
+  for (const tabId of await linuxDoTabCandidateIds()) {
+    const response = await sendExtractEmojisMessage(tabId);
+    if (response.ok || response.reason !== "unavailable") return response;
+  }
+  return null;
+}
+
 configureLocalStorageAccess();
 configureSidePanelAction();
 registerSessionStorageBroadcast();
+registerEmojiResourceBroadcast();
 registerActiveTabListeners();
 registerRequestStatsAutoSyncAlarmListeners();
 registerLaoFindsNotificationClickListener();
-void reconcileRequestStatsAutoSyncAlarm().catch(() => {
+void stateMigrationReady.then(() => reconcileRequestStatsAutoSyncAlarm()).catch(() => {
   // Alarm reconciliation is best-effort and must not block the service worker.
 });
 
@@ -219,14 +342,90 @@ async function handleMessage(message: unknown, sender: chrome.runtime.MessageSen
     return { ok: false, error: "未知命令。", reason: "unknown_command" };
   }
   try {
-    return await dispatch(message, sender);
+    // Browser gesture APIs must run in the message listener's original call stack.
+    if (message.type === "openSidePanel") return ok(await openSidePanel(sender));
+    if (message.type === "resetExtension") await stateMigrationReady.catch(() => undefined);
+    else await stateMigrationReady;
+    if (message.type === "stopActivityRefresh" || (message.type === "updateSettings" && message.settings.timedActivityRefreshEnabled === false)) return await dispatch(message, sender);
+    if (message.type === "getEmojiCatalog") return ok(emojiCatalogWithBundledFallback(await emojiCatalog.get()));
+    if (message.type === "refreshEmojiCatalog") return ok(emojiCatalogWithBundledFallback(await emojiCatalog.refresh({ force: message.force })));
+    if (["getCachedEmojiImage", "getEmojiImageProgress", "prioritizeEmojiImages", "startEmojiImageCache", "retryEmojiImageCache", "pauseEmojiImageCache", "clearEmojiImageCache"].includes(message.type)) {
+      return await dispatch(message, sender);
+    }
+    const writesAppState = !emojiConcurrentCommands.has(message.type);
+    if (writesAppState && message.type !== "resetExtension") await emojiCatalog.active;
+    if (writesAppState) activeAppCommands += 1;
+    try { return await dispatch(message, sender); }
+    finally { if (writesAppState) activeAppCommands -= 1; }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : "操作失败。" };
+    const failure = activityRequestFailure(error, "direct_fetch");
+    return { ok: false, error: failure?.message ?? (error instanceof Error ? error.message : "操作失败。"), ...(failure ? { reason: failure.reason } : {}) };
   }
 }
 
-async function dispatch(command: BackgroundCommand, sender: chrome.runtime.MessageSender): Promise<BackgroundResponse> {
+async function dispatch(command: Exclude<BackgroundCommand, { type: "openSidePanel" }>, sender: chrome.runtime.MessageSender): Promise<BackgroundResponse> {
   switch (command.type) {
+    case "stopActivityRefresh":
+      return ok(await dredgeRuns.serialize(() => stopActivityRefresh(command)));
+    case "setDredgeRuleEnabled":
+      return ok(await dredgeRuns.serialize(async () => {
+        await dredgeRuns.assertIdle();
+        return updateTimedActivityTargetInputs((state) => {
+          const rule = state.dredgeRules.find((candidate) => candidate.id === command.id);
+          if (!rule) throw new Error("该打捞规则已不存在，请刷新列表。");
+          return rule.enabled === command.enabled ? state : upsertDredgeRule(state, { id: command.id, enabled: command.enabled });
+        });
+      }));
+    case "beginDredgeRun": {
+      const begun = await dredgeRuns.serialize(() => dredgeRuns.begin(command.surfaceId, command.trigger));
+      if (begun.runId) {
+        try { await chrome.alarms?.create(DREDGE_RUN_LEASE_ALARM, { when: Date.now() + 31_000 }); }
+        catch { /* Session messages also reconcile leases; always return a registered run to its owner. */ }
+      }
+      return ok(begun);
+    }
+    case "finishDredgeRun":
+      return ok(await dredgeRuns.serialize(() => dredgeRuns.finish(command.runId, command.outcome, command.message, command.reason)));
+    case "timedActivitySession":
+      return ok(await dredgeRuns.serialize(async () => {
+        if (command.operation === "register") {
+          await dredgeRuns.reconcile();
+          return registerTimedActivityRefreshSurface(command.surfaceId, "side-panel");
+        }
+        if (command.operation === "unregister") {
+          const before = await loadTimedActivityRefreshSessionState();
+          if (before.controllerSurfaceId === command.surfaceId && before.activeRunId) await dredgeRuns.finish(before.activeRunId, "cancel");
+          return unregisterTimedActivityRefreshSurface(command.surfaceId);
+        }
+        if (command.operation === "claim") return claimTimedActivityRefreshController(command.surfaceId);
+        if (command.operation === "read") return dredgeRuns.reconcile();
+        if (command.operation === "patch") return patchTimedActivityRefreshSessionState(command.patch);
+        return loadTimedActivityRefreshSessionState();
+      }));
+    case "getCachedEmojiImage":
+      assertCachedEmojiImageSender(sender);
+      if (resettingEmojiImages) return { ok: false, error: "正在重置插件，请稍后读取图片。" };
+      return ok(await getCachedEmojiImage(command, emojiImageStore));
+    case "getEmojiCatalog":
+      return ok(emojiCatalogWithBundledFallback(await emojiCatalog.get()));
+    case "refreshEmojiCatalog":
+      return ok(emojiCatalogWithBundledFallback(await emojiCatalog.refresh({ force: command.force })));
+    case "prioritizeEmojiImages":
+      if (!resettingEmojiImages) await emojiImages.prioritize(command.urls);
+      return ok(null);
+    case "getEmojiImageProgress":
+      return ok(await emojiImages.get());
+    case "startEmojiImageCache":
+    case "retryEmojiImageCache":
+    case "pauseEmojiImageCache":
+    case "clearEmojiImageCache": {
+      if (resettingEmojiImages) return { ok: false, error: "正在重置插件，请稍后操作。" };
+      if (command.type === "pauseEmojiImageCache") return ok(await emojiImages.pause());
+      if (command.type === "clearEmojiImageCache") return ok(await emojiImages.clear());
+      const progress = await emojiImages.start({ manual: true, retryFailed: command.type === "retryEmojiImageCache" });
+      if (progress.phase === "catalog") void emojiCatalog.refresh({ force: true }).catch(() => undefined);
+      return ok(progress);
+    }
     case "sessionStorageGet":
       assertContentScriptSessionSender(sender);
       return ok(await chrome.storage.session.get(command.keys));
@@ -250,7 +449,7 @@ async function dispatch(command: BackgroundCommand, sender: chrome.runtime.Messa
       return ok(await updateTimedActivityTargetInputs((state) => addFriendFromKnownUser(state, command.user, command.profile)));
     case "addFriendByProfile": {
       const beforeSignature = timedActivityTargetSignature(await loadState());
-      const response = await runSiteDataTask(() => refreshState((state) => addFriendByProfileWithFallback(state, command.username)));
+      const response = await runStandaloneSiteDataTask(() => refreshState((state) => addFriendByProfileWithFallback(state, command.username)));
       if (response.ok) {
         const responseState = response.data as AppState;
         if (timedActivityTargetSignature(responseState) !== beforeSignature) {
@@ -277,16 +476,20 @@ async function dispatch(command: BackgroundCommand, sender: chrome.runtime.Messa
       return ok(nextState);
     }
     case "syncFollowedUsers":
-      return runSiteDataTask(() => refreshState(syncFollowedUsersWithFallback));
+      return runStandaloneSiteDataTask(() => refreshState(syncFollowedUsersWithFallback));
     case "refreshFriendProfiles":
-      return runSiteDataTask(() => refreshState((state) => refreshFriendProfilesWithFallback(state, command.usernames)));
+      return runStandaloneSiteDataTask(() => refreshState((state) => refreshFriendProfilesWithFallback(state, command.usernames)));
     case "refreshFriendActivity": {
       const ownership = siteDataTaskOwnershipFromCommand(command);
-      const activityResponse = await runSiteDataTask((taskContext) =>
-        refreshState((state) => refreshFriendActivityWithFallback(state, command.scope ?? { kind: "all", usernames: command.usernames }, taskContext)),
-        ownership
-      );
-      return activityResponse;
+      const start = () => runSiteDataTask((taskContext) =>
+        refreshState((state) => refreshFriendActivityWithFallback(state, command.scope ?? { kind: "all", usernames: command.usernames }, taskContext)), ownership);
+      if (!command.timedRunId) return runStandaloneSiteDataTask((taskContext) =>
+        refreshState((state) => refreshFriendActivityWithFallback(state, command.scope ?? { kind: "all", usernames: command.usernames }, taskContext)), ownership);
+      const { response } = await dredgeRuns.serialize(async () => {
+        await dredgeRuns.assertActive(command.timedRunId!);
+        return { response: start() };
+      });
+      return response;
     }
     case "upsertDredgeRule":
       return ok(await updateTimedActivityTargetInputs((state) => upsertDredgeRule(state, command.rule)));
@@ -295,14 +498,17 @@ async function dispatch(command: BackgroundCommand, sender: chrome.runtime.Messa
     case "resetLaoFindsStartedAt":
       return ok(await updateAppState((state) => resetLaoFindsStartedAt(state)));
     case "completeRuleDerivedLaoFindsDredge": {
-      let notificationItems: LaoFindsItem[] = [];
-      const nextState = await updateAppState((state) => {
-        const completed = completeRuleDerivedLaoFindsDredge(state, command.startedAt, command.scopes);
-        notificationItems = completed.notificationItems;
-        return completed.state;
+      const prepared = await dredgeRuns.serialize(async () => {
+        if (command.runId) await dredgeRuns.assertActive(command.runId);
+        const state = await loadState();
+        return { state, notificationItems: completeRuleDerivedLaoFindsDredge(state, command.startedAt, command.scopes).notificationItems };
       });
-      await sendLaoFindsNotifications(nextState, notificationItems, command.trigger);
-      return ok(nextState);
+      await sendBoundedLaoFindsNotifications(prepared.state, prepared.notificationItems, command.trigger, command.runId);
+      return ok(await dredgeRuns.serialize(async () => {
+        // Notifications are optional, but a user stop during delivery must not advance the start.
+        if (command.runId && (await dredgeRuns.reconcile()).activeRunId !== command.runId) return loadState();
+        return updateAppState((state) => completeRuleDerivedLaoFindsDredge(state, command.startedAt, command.scopes).state);
+      }));
     }
     case "markLaoFindsItemRead":
       return ok(await updateAppState((state) => markLaoFindsItemRead(state, command.id, command.read)));
@@ -345,8 +551,6 @@ async function dispatch(command: BackgroundCommand, sender: chrome.runtime.Messa
       return ok(await repairLinuxDoPageScript(command.tabId));
     case "activateLinuxDoPageTab":
       return ok(await activateLinuxDoPageTab(command.tabId));
-    case "openSidePanel":
-      return ok(await openSidePanel(sender));
     case "openOptionsPage":
       return ok(await openOptionsPage(command.hash));
     case "openLinuxDoHome":
@@ -354,7 +558,7 @@ async function dispatch(command: BackgroundCommand, sender: chrome.runtime.Messa
     case "openActivityLink":
       return ok(await openActivityLink(command.url));
     case "updateSettings":
-      return ok(await updateSettings(command.settings));
+      return ok(await dredgeRuns.serialize(() => updateSettings(command.settings)));
     case "exportConfig":
       return ok(createConfigExport(await loadState()));
     case "importConfig":
@@ -395,6 +599,7 @@ async function importConfig(json: string): Promise<AppState> {
   await invalidateTimedActivityNoTargetSessionStateIfTargetable(next);
   await reconcileRequestStatsAutoSyncAlarm();
   pageScriptHeartbeats.clear();
+  pendingPageRecovery.clear();
   activePageScriptTabId = undefined;
   lastSiteDataProgress = null;
   return next;
@@ -452,18 +657,55 @@ function currentRunLaoFindsItems(state: AppState, startedAt: string): LaoFindsIt
     .sort((left, right) => Date.parse(left.collectedAt) - Date.parse(right.collectedAt));
 }
 
-async function sendLaoFindsNotifications(state: AppState, items: LaoFindsItem[], source: LaoFindsNotificationSource): Promise<void> {
-  if (items.length === 0) return;
+async function sendBoundedLaoFindsNotifications(state: AppState, items: LaoFindsItem[], source: LaoFindsNotificationSource, runId?: string) {
+  const controller = new AbortController();
+  if (runId) {
+    const registered = await dredgeRuns.serialize(async () => {
+      if ((await dredgeRuns.reconcile()).activeRunId !== runId) return false;
+      notificationControllers.set(runId, controller);
+      return true;
+    });
+    if (!registered) return;
+  }
+  const before = lastSiteDataProgress;
+  if (runId && before?.taskType === "activity" && before.timedRunId === runId && items.length) {
+    const progress: ActivityRefreshTaskProgress = { ...before, status: "running", phase: "notifications", currentLabel: "发送收录通知",
+      requestStartedAt: nowIso(), updatedAt: nowIso(), finishedAt: undefined };
+    lastSiteDataProgress = progress;
+    void saveSiteDataProgressState(progress);
+    broadcastSiteDataProgress(progress);
+  }
+  try {
+    await runActivityRequest((signal) => sendLaoFindsNotifications(state, items, source, signal), { signal: controller.signal, timeoutMs: 30_000 });
+  } catch {
+    // Collection is already committed. Optional notification failure must never roll it back.
+  } finally {
+    if (runId && notificationControllers.get(runId) === controller) {
+      notificationControllers.delete(runId);
+      const progress = lastSiteDataProgress;
+      if (!controller.signal.aborted && progress?.timedRunId === runId && progress.phase === "notifications" && progress.status === "running") {
+        const finished: SiteDataTaskProgress = { ...progress, status: "success", requestStartedAt: undefined, updatedAt: nowIso(), finishedAt: nowIso() };
+        lastSiteDataProgress = finished;
+        void saveSiteDataProgressState(finished);
+        broadcastSiteDataProgress(finished);
+      }
+    }
+  }
+}
+
+async function sendLaoFindsNotifications(state: AppState, items: LaoFindsItem[], source: LaoFindsNotificationSource, signal?: AbortSignal): Promise<void> {
+  if (items.length === 0 || signal?.aborted) return;
   if (source === "manual" && !state.settings.laoFindsManualNotificationsEnabled) return;
   if (state.settings.laoFindsBrowserNotificationsEnabled) {
     await sendLaoFindsBrowserNotification({ count: items.length, source });
   }
-  if (state.settings.laoFindsTelegramNotificationsEnabled && (await hasDataConsent("telegram"))) {
+  if (!signal?.aborted && state.settings.laoFindsTelegramNotificationsEnabled && (await hasDataConsent("telegram")) && !signal?.aborted) {
     await sendLaoFindsTelegramNotifications({
       botToken: state.settings.telegramBotToken,
       chatId: state.settings.telegramChatId,
       items,
-      source
+      source,
+      signal
     });
   }
 }
@@ -548,10 +790,25 @@ async function clearCache(): Promise<AppState> {
 
 async function resetExtension(): Promise<AppState> {
   invalidateStateWriters();
+  resettingEmojiImages = true;
+  let imageResetError: string | undefined;
+  try {
+    await emojiImages.pause();
+    await emojiCatalog.reset();
+    try { await emojiImages.reset(); }
+    catch (error) { imageResetError = error instanceof Error ? error.message : "图片存储暂不可用"; }
+    await chrome.alarms?.clear(EMOJI_IMAGE_ALARM);
+  } finally { resettingEmojiImages = false; }
   clearActiveSiteDataTask();
   const next: AppState = {
     ...defaultAppState,
-    lastSync: {
+    lastSync: imageResetError ? {
+      ok: false,
+      reason: "unavailable",
+      source: "manual",
+      message: `已重置插件配置，但下载图片未能清理：${imageResetError}。可稍后使用“清空下载图片”重试。`,
+      refreshedAt: nowIso()
+    } : {
       ok: true,
       source: "manual",
       message: "已全量重置插件。",
@@ -559,12 +816,14 @@ async function resetExtension(): Promise<AppState> {
     }
   };
   await saveState(next);
-  await removeLocalStorageKeys([UPDATE_CHECK_STORAGE_KEY, CLOUD_AUTH_VERIFIER_STORAGE_KEY, CLOUD_AUTH_WINDOW_STORAGE_KEY]);
+  stateMigrationReady = Promise.resolve();
+  await removeLocalStorageKeys([UPDATE_CHECK_STORAGE_KEY, CLOUD_AUTH_VERIFIER_STORAGE_KEY, CLOUD_AUTH_WINDOW_STORAGE_KEY, DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY]);
   await clearCloudAuth();
   await removeSessionStorageKeys([SITE_DATA_PROGRESS_STORAGE_KEY, PAGE_SCRIPT_STATUS_STORAGE_KEY, ...allUiSceneStorageKeys]);
   await invalidateTimedActivityNoTargetSessionStateIfTargetable(next);
   await reconcileRequestStatsAutoSyncAlarm();
   pageScriptHeartbeats.clear();
+  pendingPageRecovery.clear();
   activePageScriptTabId = undefined;
   lastSiteDataProgress = null;
   return next;
@@ -793,6 +1052,14 @@ async function reconcileRequestStatsAutoSyncAlarm(): Promise<void> {
 
 async function handleRequestStatsAutoSyncAlarm(alarm: chrome.alarms.Alarm): Promise<void> {
   if (alarm.name !== REQUEST_STATS_AUTO_SYNC_ALARM_NAME) return;
+  await stateMigrationReady;
+  await emojiCatalog.active;
+  activeAppCommands += 1;
+  try { await runRequestStatsAutoSyncAlarm(); }
+  finally { activeAppCommands -= 1; }
+}
+
+async function runRequestStatsAutoSyncAlarm(): Promise<void> {
   const state = await loadState();
   if (!state.settings.requestStatsAutoSyncEnabled) {
     await reconcileRequestStatsAutoSyncAlarm();
@@ -1093,24 +1360,21 @@ async function openChromeSidePanel(sender: chrome.runtime.MessageSender): Promis
   }
   const senderTabId = sender.tab?.id;
   const senderWindowId = sender.tab?.windowId;
-  if (typeof senderTabId === "number") {
-    await chrome.sidePanel.open({ tabId: senderTabId });
-    return { message: "已打开插件侧栏。" };
+  const target = Number.isInteger(senderTabId) && senderTabId! >= 0
+    ? { tabId: senderTabId! }
+    : Number.isInteger(senderWindowId) && senderWindowId! >= 0 ? { windowId: senderWindowId! } : null;
+  if (!target) {
+    throw new Error("没有找到发起点击的页面，请使用浏览器工具栏中的佬朋友按钮打开侧栏。");
   }
-  if (typeof senderWindowId === "number") {
-    await chrome.sidePanel.open({ windowId: senderWindowId });
-    return { message: "已打开插件侧栏。" };
+  try {
+    await chrome.sidePanel.open(target);
+  } catch (error) {
+    if (error instanceof Error && /user gesture|user action/i.test(error.message)) {
+      throw new Error("浏览器未收到有效的点击操作，请再次点击打开侧栏，或使用浏览器工具栏中的佬朋友按钮。");
+    }
+    throw error;
   }
-  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (typeof activeTab?.id === "number") {
-    await chrome.sidePanel.open({ tabId: activeTab.id });
-    return { message: "已打开插件侧栏。" };
-  }
-  if (typeof activeTab?.windowId === "number") {
-    await chrome.sidePanel.open({ windowId: activeTab.windowId });
-    return { message: "已打开插件侧栏。" };
-  }
-  throw new Error("没有找到可以打开侧栏的浏览器窗口。");
+  return { message: "已打开插件侧栏。" };
 }
 
 async function openOptionsPage(hash?: string): Promise<{ message: string }> {
@@ -1201,6 +1465,17 @@ async function lookupFriendProfileWithFallback(username: Username): Promise<Back
   return ok(response.profile);
 }
 
+async function runStandaloneSiteDataTask(
+  run: (taskContext: SiteDataTaskContext) => Promise<BackgroundResponse>,
+  ownership: SiteDataTaskOwnership = {}
+): Promise<BackgroundResponse> {
+  const { response } = await dredgeRuns.serialize(async () => {
+    if ((await dredgeRuns.reconcile()).activeRunId) throw new Error("已有刷新正在进行，请等待整轮打捞完成。");
+    return { response: runSiteDataTask(run, ownership) };
+  });
+  return response;
+}
+
 async function runSiteDataTask(
   run: (taskContext: SiteDataTaskContext) => Promise<BackgroundResponse>,
   ownership: SiteDataTaskOwnership = {}
@@ -1225,6 +1500,7 @@ async function runSiteDataTask(
     generation: stateWriteGeneration,
     trigger: ownership.trigger,
     timedRunId: ownership.timedRunId,
+    controller: new AbortController(),
     promise: Promise.resolve({ ok: false, error: "任务尚未开始。" } satisfies BackgroundResponse)
   };
   activeSiteDataTask = taskRecord;
@@ -1250,6 +1526,7 @@ async function runSiteDataTask(
 function releaseStaleActiveSiteDataTask() {
   if (!activeSiteDataTask || !isStaleRunningSiteDataProgress(activeSiteDataTask.progress)) return;
   finishSiteDataProgress(taskContextFromRecord(activeSiteDataTask), "error", "刷新任务超时，已释放刷新锁。");
+  activeSiteDataTask.controller.abort(new ActivityRequestError("timeout"));
   activeSiteDataTask = null;
   invalidateStateWriters();
 }
@@ -1392,8 +1669,16 @@ async function refreshFriendActivityWithFallback(
   startActivityProgress(state, scope, "direct_fetch", taskContext);
   const counter = createRequestStatsCounter();
   const directAdapter = createRefreshAdapter(fetch, counter.record);
-  const directRaw = await directAdapter.refreshFriendActivity(state, scope, (step) => incrementActivityProgress(step, "direct_fetch", taskContext));
+  assertActivityTaskCurrent(taskContext);
+  const directRaw = await directAdapter.refreshFriendActivity(state, scope, (step) => incrementActivityProgress(step, "direct_fetch", taskContext), {
+    signal: taskContext?.controller.signal,
+    onRequestStart: (step) => startActivityRequestProgress(step, "direct_fetch", taskContext)
+  });
+  assertActivityTaskCurrent(taskContext);
   const direct = { ...directRaw, state: counter.apply(directRaw.state) };
+  if (!direct.result.ok && direct.result.reason === "timeout") {
+    direct.result = { ...direct.result, message: `${activeSiteDataTask?.progress?.currentLabel ?? "动态"}（后台请求）：${direct.result.message}` };
+  }
   if (direct.result?.ok) {
     finishActivityProgress(taskContext, "success");
     return direct;
@@ -1405,7 +1690,9 @@ async function refreshFriendActivityWithFallback(
   }
 
   startActivityProgress(direct.state, scope, "existing_tab", taskContext);
+  assertActivityTaskCurrent(taskContext);
   const existingTab = await refreshFriendActivityFromExistingTab(direct.state, scope, taskContext);
+  assertActivityTaskCurrent(taskContext);
   if (existingTab) {
     finishActivityProgress(taskContext, existingTab.result.ok ? "success" : "error", existingTab.result.ok ? undefined : existingTab.result.message);
     return existingTab;
@@ -1468,6 +1755,17 @@ function startProfileProgress(state: AppState, usernames: Username[] | undefined
   setSiteDataProgress(taskContext, progress);
 }
 
+function assertActivityTaskCurrent(taskContext?: SiteDataTaskContext) {
+  if (taskContext && (taskContext.controller.signal.aborted || !taskCanWriteProgress(taskContext))) throw new ActivityRequestError("cancelled");
+}
+
+function startActivityRequestProgress(step: ActivityRequestStep, source: RefreshResult["source"], taskContext?: SiteDataTaskContext) {
+  assertActivityTaskCurrent(taskContext);
+  const progress = activeSiteDataTask?.progress;
+  if (!taskContext || progress?.taskType !== "activity") return;
+  setActivityProgress(taskContext, { ...progress, currentLabel: step.label, source, phase: "request", requestStartedAt: nowIso(), updatedAt: nowIso() });
+}
+
 function incrementActivityProgress(step: ActivityRequestStep, source: RefreshResult["source"], taskContext?: SiteDataTaskContext) {
   if (!taskContext || !taskCanWriteProgress(taskContext) || !activeSiteDataTask?.progress || activeSiteDataTask.progress.taskType !== "activity") return;
   setActivityProgress(taskContext, {
@@ -1475,6 +1773,7 @@ function incrementActivityProgress(step: ActivityRequestStep, source: RefreshRes
     status: "running",
     completed: Math.min(activeSiteDataTask.progress.completed + 1, activeSiteDataTask.progress.total),
     currentLabel: step.label,
+    requestStartedAt: undefined,
     source,
     updatedAt: nowIso()
   });
@@ -1492,11 +1791,11 @@ function incrementProfileProgress(username: Username, source: RefreshResult["sou
   });
 }
 
-function finishActivityProgress(taskContext: SiteDataTaskContext | undefined, status: "success" | "error", error?: string) {
+function finishActivityProgress(taskContext: SiteDataTaskContext | undefined, status: "success" | "error" | "cancelled", error?: string) {
   finishSiteDataProgress(taskContext, status, error);
 }
 
-function finishSiteDataProgress(taskContext: SiteDataTaskContext | undefined, status: "success" | "error", error?: string) {
+function finishSiteDataProgress(taskContext: SiteDataTaskContext | undefined, status: "success" | "error" | "cancelled", error?: string) {
   if (!taskContext || !taskCanWriteProgress(taskContext) || !activeSiteDataTask?.progress) return;
   const now = nowIso();
   setSiteDataProgress(taskContext, {
@@ -1504,6 +1803,7 @@ function finishSiteDataProgress(taskContext: SiteDataTaskContext | undefined, st
     status,
     updatedAt: now,
     finishedAt: now,
+    requestStartedAt: undefined,
     error
   });
 }
@@ -1522,29 +1822,61 @@ function setSiteDataProgress(taskContext: SiteDataTaskContext, progress: SiteDat
   broadcastSiteDataProgress(progress);
 }
 
-function retireTimedActivityTask(timedRunId: string) {
+function retireDredgeRunTask(runId: string) {
+  notificationControllers.get(runId)?.abort(new ActivityRequestError("cancelled"));
+  notificationControllers.delete(runId);
   const task = activeSiteDataTask;
-  if (!task || task.trigger !== "timed" || task.timedRunId !== timedRunId || task.progress?.taskType !== "activity") return;
-  const now = nowIso();
-  const progress: ActivityRefreshTaskProgress = {
-    ...task.progress,
-    status: "error",
-    trigger: "timed",
-    timedRunId,
-    retiredReason: "timed_disabled",
-    updatedAt: now,
-    finishedAt: now,
-    error: "自动捞料已关闭，本次打捞已停止。"
-  };
-  activeSiteDataTask = null;
-  writeRetiredSiteDataProgress(progress);
+  if (!task || task.timedRunId !== runId) return;
+  retireActivityTask(task, "user_cancelled", "本次打捞已停止。");
 }
 
-function writeRetiredSiteDataProgress(progress: SiteDataTaskProgress) {
-  if (progress.status === "running" || progress.retiredReason !== "timed_disabled" || progress.trigger !== "timed" || !progress.timedRunId) return;
-  lastSiteDataProgress = progress;
-  void saveSiteDataProgressState(progress);
-  broadcastSiteDataProgress(progress);
+function retireActivityTask(task: ActiveSiteDataTask, reason: "user_cancelled" | "timed_disabled", message: string) {
+  task.controller.abort(new ActivityRequestError("cancelled"));
+  if (task.progress?.taskType === "activity") {
+    const now = nowIso();
+    const progress: ActivityRefreshTaskProgress = { ...task.progress, status: "cancelled", retiredReason: reason,
+      requestStartedAt: undefined, updatedAt: now, finishedAt: now, error: message };
+    lastSiteDataProgress = progress;
+    void saveSiteDataProgressState(progress);
+    broadcastSiteDataProgress(progress);
+  }
+  if (activeSiteDataTask === task) activeSiteDataTask = null;
+  invalidateStateWriters();
+}
+
+async function stopActivityRefresh(command: { runId?: string; taskId?: string }, retiredReason: "user_cancelled" | "timed_disabled" = "user_cancelled") {
+  const session = await loadTimedActivityRefreshSessionState();
+  const task = activeSiteDataTask;
+  const progress = task?.progress ?? lastSiteDataProgress ?? await loadSiteDataProgressState();
+  const currentRunId = session.activeRunId ?? task?.timedRunId;
+  // A stale page can only retire the task it displayed, never a newer round.
+  const mismatch = command.runId
+    ? (currentRunId && currentRunId !== command.runId) || (task && task.timedRunId !== command.runId)
+    : (task && task.taskId !== command.taskId) || (currentRunId && (progress?.taskId !== command.taskId || progress?.timedRunId !== currentRunId));
+  if (mismatch || task?.progress?.taskType === "profiles") return {
+    state: await loadState(), session, progress: currentSiteDataProgress(), stopped: false, message: "该任务已结束，新的任务未受影响。"
+  };
+  const message = "已停止打捞，自动捞料已关闭";
+  if (task) retireActivityTask(task, retiredReason, message);
+  if (currentRunId) {
+    notificationControllers.get(currentRunId)?.abort(new ActivityRequestError("cancelled"));
+    await dredgeRuns.finish(currentRunId, "cancel");
+  }
+  // A service-worker restart can leave only a persisted progress record.
+  if (!task && progress?.taskType === "activity" && (progress.taskId === command.taskId || progress.timedRunId === command.runId)) {
+    const stoppedProgress: ActivityRefreshTaskProgress = { ...progress, status: "cancelled", retiredReason,
+      requestStartedAt: undefined, updatedAt: nowIso(), finishedAt: nowIso(), error: message };
+    lastSiteDataProgress = stoppedProgress;
+    await saveSiteDataProgressState(stoppedProgress);
+    broadcastSiteDataProgress(stoppedProgress);
+  }
+  const state = await updateAppState((current) => ({ ...current, settings: { ...current.settings, timedActivityRefreshEnabled: false } }));
+  const stoppedSession = await patchTimedActivityRefreshSessionState({
+    activeRunId: undefined, controllerSurfaceId: undefined, controllerClaimedAt: undefined,
+    controllerHeartbeatAt: undefined, pendingDue: false, nextDueAt: undefined,
+    pausedReason: undefined, pausedMessage: undefined
+  });
+  return { state, session: stoppedSession, progress: currentSiteDataProgress(), stopped: true, message };
 }
 
 function finishInvalidatedSiteDataProgress(taskContext: SiteDataTaskContext) {
@@ -1569,7 +1901,8 @@ function taskContextFromRecord(task: ActiveSiteDataTask): SiteDataTaskContext {
     taskId: task.taskId,
     generation: task.generation,
     trigger: task.trigger,
-    timedRunId: task.timedRunId
+    timedRunId: task.timedRunId,
+    controller: task.controller
   };
 }
 
@@ -1599,12 +1932,15 @@ function currentSiteDataProgress(): SiteDataTaskProgress | null {
 }
 
 function clearActiveSiteDataTask() {
+  activeSiteDataTask?.controller.abort(new ActivityRequestError("cancelled"));
+  for (const controller of notificationControllers.values()) controller.abort(new ActivityRequestError("cancelled"));
+  notificationControllers.clear();
   activeSiteDataTask = null;
 }
 
 function broadcastSiteDataProgress(progress: SiteDataTaskProgress) {
   try {
-    void chrome.runtime.sendMessage({ type: "linuxdoFriends.siteDataProgress", progress });
+    void Promise.resolve(chrome.runtime.sendMessage({ type: "linuxdoFriends.siteDataProgress", progress })).catch(() => undefined);
   } catch {
     // Popup or side-panel may be closed while the task continues.
   }
@@ -1662,7 +1998,13 @@ async function refreshFriendActivityFromExistingTab(
   for (const target of targets) {
     const items: ActivityItem[] = [];
     for (const step of target.steps) {
-      const response = await sendToAvailableLinuxDoTab((tabId) => sendExtractActivityMessage(tabId, target.username, step));
+      assertActivityTaskCurrent(taskContext);
+      startActivityRequestProgress(step, "existing_tab", taskContext);
+      const response = await sendToAvailableLinuxDoTab((tabId) => {
+        assertActivityTaskCurrent(taskContext);
+        return sendExtractActivityMessage(tabId, target.username, step, taskContext?.controller.signal);
+      });
+      assertActivityTaskCurrent(taskContext);
       if (!response) return null;
       if (!response.ok) {
         return {
@@ -1671,7 +2013,7 @@ async function refreshFriendActivityFromExistingTab(
             ok: false,
             source: "existing_tab",
             reason: response.reason === "unavailable" ? "unavailable" : response.reason,
-            message: response.error,
+            message: response.reason === "timeout" ? `${step.label}（页面请求）：${response.error}` : response.error,
             refreshedAt: nowIso()
           }
         };
@@ -1761,7 +2103,11 @@ async function cacheAvatarsFromExistingTab(usernames?: Username[]): Promise<AppS
     if (generation !== stateWriteGeneration) {
       return staleStateWriteResponse("已导入配置，较早的头像缓存结果已丢弃。");
     }
-    await saveState(nextState);
+    await dredgeRuns.serialize(async () => {
+      if (generation !== stateWriteGeneration) return;
+      nextState = { ...nextState, settings: (await loadState()).settings };
+      await saveState(nextState);
+    });
   }
   return nextState;
 }
@@ -1771,7 +2117,8 @@ type LinuxDoContentResponse =
   | ContentScriptFollowingResponse
   | ContentScriptProfileResponse
   | ContentScriptActivityResponse
-  | ContentScriptAvatarResponse;
+  | ContentScriptAvatarResponse
+  | ContentScriptEmojiResponse;
 
 async function sendToAvailableLinuxDoTab<T extends LinuxDoContentResponse>(send: (tabId: number) => Promise<T>): Promise<T | null> {
   const ids = await linuxDoTabCandidateIds();
@@ -1798,7 +2145,7 @@ function isContentScriptHeartbeatMessage(value: unknown): value is ContentScript
   );
 }
 
-function handlePageHeartbeat(message: ContentScriptHeartbeatMessage, sender: chrome.runtime.MessageSender): PageScriptStatusSnapshot {
+function handlePageHeartbeat(message: ContentScriptHeartbeatMessage, sender: chrome.runtime.MessageSender, fromProbe = false): PageScriptStatusSnapshot {
   const tabId = sender.tab?.id;
   if (typeof tabId !== "number") {
     return pageScriptStatusSnapshot();
@@ -1812,7 +2159,18 @@ function handlePageHeartbeat(message: ContentScriptHeartbeatMessage, sender: chr
     hasLauncher: message.hasLauncher,
     updatedAt: nowIso()
   };
+  const previousStatus = pageScriptHeartbeats.get(tabId)?.status;
   pageScriptHeartbeats.set(tabId, heartbeat);
+  if (fromProbe) {
+    if (heartbeat.status === "ready" && previousStatus !== "ready") pendingPageRecovery.add(tabId);
+    if (heartbeat.status !== "ready") pendingPageRecovery.delete(tabId);
+  } else {
+    const recoveryPending = pendingPageRecovery.delete(tabId);
+    if (heartbeat.status === "ready" && (previousStatus !== "ready" || recoveryPending)) {
+      void stateMigrationReady.then(() => emojiCatalog.refresh({ pageReady: true })).catch(() => undefined);
+      if (!resettingEmojiImages) void stateMigrationReady.then(() => emojiImages.start({ pageReady: true })).catch(() => undefined);
+    }
+  }
   if (sender.tab?.active === true && heartbeat.status === "ready") {
     activePageScriptTabId = tabId;
   }
@@ -1853,6 +2211,7 @@ function prunePageHeartbeats() {
   for (const [tabId, heartbeat] of pageScriptHeartbeats) {
     if (nowMs - Date.parse(heartbeat.updatedAt) > PAGE_SCRIPT_HEARTBEAT_STALE_MS) {
       pageScriptHeartbeats.delete(tabId);
+      pendingPageRecovery.delete(tabId);
       if (activePageScriptTabId === tabId) {
         activePageScriptTabId = undefined;
       }
@@ -1866,8 +2225,18 @@ function registerActiveTabListeners() {
       activePageScriptTabId = activeInfo.tabId;
       broadcastPageScriptStatus();
     });
-    chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+    chrome.tabs?.onUpdated?.addListener?.((tabId, change) => {
+      if (!change.url && change.status !== "loading") return;
+      if (!pageScriptRepairs.has(tabId) && !pageScriptHeartbeats.has(tabId)) return;
+      if (pageScriptRepairs.has(tabId)) pageNavigationRevisions.set(tabId, (pageNavigationRevisions.get(tabId) ?? 0) + 1);
       pageScriptHeartbeats.delete(tabId);
+      pendingPageRecovery.delete(tabId);
+      broadcastPageScriptStatus();
+    });
+    chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+      if (pageScriptRepairs.has(tabId)) pageNavigationRevisions.set(tabId, (pageNavigationRevisions.get(tabId) ?? 0) + 1);
+      pageScriptHeartbeats.delete(tabId);
+      pendingPageRecovery.delete(tabId);
       if (activePageScriptTabId === tabId) {
         activePageScriptTabId = undefined;
       }
@@ -1892,7 +2261,7 @@ function broadcastPageScriptStatus() {
   const status = pageScriptStatusSnapshot();
   void savePageScriptStatusState(status);
   try {
-    void chrome.runtime.sendMessage({ type: "linuxdoFriends.pageScriptStatus", status });
+    void Promise.resolve(chrome.runtime.sendMessage({ type: "linuxdoFriends.pageScriptStatus", status })).catch(() => undefined);
   } catch {
     // Side panel may be closed. The next getPageScriptStatus call will read the in-memory snapshot.
   }
@@ -1900,17 +2269,74 @@ function broadcastPageScriptStatus() {
 
 async function repairLinuxDoPageScript(tabId?: number): Promise<PageRepairResult> {
   const targetTab = await findRepairTargetTab(tabId);
-  if (targetTab?.id == null) {
-    return openLinuxDoHome();
+  if (targetTab?.id == null) return openLinuxDoHome();
+  const targetTabId = targetTab.id;
+  const existing = pageScriptRepairs.get(targetTabId);
+  if (existing) return existing;
+  const repair = repairExistingPageScript(targetTab);
+  pageScriptRepairs.set(targetTabId, repair);
+  try { return await repair; }
+  finally {
+    if (pageScriptRepairs.get(targetTabId) === repair) {
+      pageScriptRepairs.delete(targetTabId);
+      pageNavigationRevisions.delete(targetTabId);
+    }
   }
+}
+
+async function repairExistingPageScript(targetTab: chrome.tabs.Tab): Promise<PageRepairResult> {
+  const tabId = targetTab.id!;
+  const revision = pageNavigationRevisions.get(tabId) ?? 0;
+  const generation = stateWriteGeneration;
+  const previousHeartbeat = pageScriptHeartbeats.get(tabId);
   await activateTab(targetTab);
-  activePageScriptTabId = targetTab.id;
-  try {
-    await chrome.tabs.reload(targetTab.id);
-  } catch {
-    // Activating the page is still useful if reload is unavailable in a constrained browser surface.
+  activePageScriptTabId = tabId;
+  const probed = await probePageScript(tabId);
+  let currentTab: chrome.tabs.Tab | undefined;
+  try { currentTab = await chrome.tabs.get(tabId); } catch { /* The tab may close during the probe. */ }
+  if (!currentTab || !isLinuxDoTab(currentTab) || currentTab.url !== targetTab.url ||
+      (pageNavigationRevisions.get(tabId) ?? 0) !== revision || stateWriteGeneration !== generation) {
+    throw new Error("页面已关闭或发生变化，请在当前 linux.do 页面重新连接。");
   }
-  return { message: "已切换并刷新 linux.do 页面。", tabId: targetTab.id, openedNewTab: false };
+  // A regular heartbeat received during the probe is newer than its response.
+  const latest = pageScriptHeartbeats.get(tabId);
+  const page = latest && latest !== previousHeartbeat && latest.url === currentTab.url ? latest : probed;
+  if (page && page.url !== currentTab.url) {
+    throw new Error("页面已发生变化，请在当前 linux.do 页面重新连接。");
+  }
+  if (page && (page.status === "ready" || page.status === "challenge")) {
+    handlePageHeartbeat({ ...page, type: "linuxdoFriends.pageHeartbeat" }, { tab: currentTab }, true);
+    return {
+      message: page.status === "ready" ? "页面已连接。" : "页面需要浏览器验证，请在当前页面完成后重试。",
+      tabId,
+      openedNewTab: false
+    };
+  }
+  pageScriptHeartbeats.delete(tabId);
+  pendingPageRecovery.delete(tabId);
+  broadcastPageScriptStatus();
+  try { await chrome.tabs.reload(tabId); }
+  catch { throw new Error("已切换到 linux.do 页面，但刷新失败，请手动刷新页面后重试。"); }
+  return { message: "已刷新 linux.do 页面。", tabId, openedNewTab: false };
+}
+
+async function probePageScript(tabId: number): Promise<Omit<ContentScriptHeartbeatMessage, "type"> | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const response: unknown = await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: "linuxdoFriends.getPageStatus" }, { frameId: 0 }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PAGE_SCRIPT_PROBE_TIMEOUT_MS); })
+    ]);
+    if (!response || typeof response !== "object" || !("ok" in response) || response.ok !== true || !("page" in response)) return null;
+    const page = response.page;
+    if (!page || typeof page !== "object") return null;
+    const message = { ...page, type: "linuxdoFriends.pageHeartbeat" };
+    return isContentScriptHeartbeatMessage(message) && isLinuxDoTab({ url: message.url } as chrome.tabs.Tab) ? message : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function activateLinuxDoPageTab(tabId: number): Promise<PageRepairResult> {
@@ -1936,10 +2362,10 @@ async function openLinuxDoHome(): Promise<PageRepairResult> {
   if (existing?.id != null) {
     await activateTab(existing);
     activePageScriptTabId = existing.id;
-    return { message: "已切换到 linux.do 页面，请完成浏览器验证后重试。", tabId: existing.id, openedNewTab: false };
+    return { message: "已切换到 linux.do 页面。", tabId: existing.id, openedNewTab: false };
   }
   const tab = await chrome.tabs.create({ url: "https://linux.do/", active: true });
-  return { message: "已打开 linux.do 首页，请完成浏览器验证后重试。", tabId: tab.id, openedNewTab: true };
+  return { message: "已打开 linux.do 首页。", tabId: tab.id, openedNewTab: true };
 }
 
 async function openActivityLink(inputUrl: string): Promise<PageRepairResult> {
@@ -1977,6 +2403,12 @@ async function findRepairTargetTab(tabId?: number): Promise<chrome.tabs.Tab | nu
     }
   } catch {
     pageScriptHeartbeats.delete(tabId ?? -1);
+  }
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (activeTab?.id != null && isLinuxDoTab(activeTab)) return activeTab;
+  } catch {
+    // Fall back to known linux.do pages when active-tab lookup is unavailable.
   }
   const heartbeatTabId = pageScriptStatusSnapshot().selectedTabId ?? pageScriptStatusSnapshot().heartbeats[0]?.tabId;
   if (typeof heartbeatTabId === "number") {
@@ -2082,16 +2514,51 @@ async function sendExtractProfileMessage(tabId: number, username: Username): Pro
 async function sendExtractActivityMessage(
   tabId: number,
   username: Username,
-  step: ActivityRequestStep
+  step: ActivityRequestStep,
+  signal?: AbortSignal
 ): Promise<ContentScriptActivityResponse> {
+  const requestId = `activity:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  const taskId = activeSiteDataTask?.taskId;
   try {
-    const response = (await chrome.tabs.sendMessage(tabId, {
-      type: "linuxdoFriends.extractActivity",
-      username,
-      step: { kind: step.kind, path: step.path }
-    })) as ContentScriptActivityResponse | undefined;
-    return response ?? { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面没有响应动态刷新请求，请刷新页面后重试。" };
-  } catch {
+    return await runActivityRequest(async (requestSignal) => {
+      const warnUnconfirmedCancellation = () => {
+        void dredgeRuns.serialize(async () => {
+          if (!taskId || lastSiteDataProgress?.taskId !== taskId || (activeSiteDataTask && activeSiteDataTask.taskId !== taskId)) return;
+          const session = await loadTimedActivityRefreshSessionState();
+          const progress = lastSiteDataProgress;
+          if (progress?.taskId !== taskId || progress.taskType !== "activity" || (session.activeRunId && session.activeRunId !== progress.timedRunId)) return;
+          const warned: ActivityRefreshTaskProgress = { ...progress,
+            cancellationWarning: "当前页面未确认请求取消，后台已停止等待并丢弃迟到结果。刷新 linux.do 页面后可获得完整请求取消能力。" };
+          if (activeSiteDataTask?.taskId === taskId) activeSiteDataTask.progress = warned;
+          lastSiteDataProgress = warned;
+          await saveSiteDataProgressState(warned);
+          broadcastSiteDataProgress(warned);
+        }).catch(() => undefined);
+      };
+      const cancel = () => {
+        try {
+          void Promise.resolve(chrome.tabs.sendMessage(tabId, { type: "linuxdoFriends.cancelActivityRequest", requestId }))
+            .then((reply: { ok?: boolean; requestId?: string; cancelled?: boolean } | undefined) => {
+              if (reply?.ok && reply.requestId === requestId && typeof reply.cancelled === "boolean") return;
+              warnUnconfirmedCancellation();
+            }, warnUnconfirmedCancellation);
+        } catch {
+          warnUnconfirmedCancellation();
+        }
+      };
+      requestSignal.addEventListener("abort", cancel, { once: true });
+      try {
+        const response = await chrome.tabs.sendMessage(tabId, {
+          type: "linuxdoFriends.extractActivity", requestId, username, step: { kind: step.kind, path: step.path }
+        }) as ContentScriptActivityResponse | undefined;
+        return response ?? { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面没有响应动态刷新请求，请刷新页面后重试。" };
+      } finally {
+        requestSignal.removeEventListener("abort", cancel);
+      }
+    }, { signal, timeoutMs: 35_000 });
+  } catch (error) {
+    const failure = activityRequestFailure(error, "existing_tab");
+    if (failure) return { ok: false, reason: failure.reason, error: failure.reason === "timeout" ? "页面请求超过 35 秒未响应，已停止本轮打捞。" : failure.message };
     return { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面未加载佬朋友脚本，请刷新 linux.do 页面后重试。" };
   }
 }
@@ -2123,15 +2590,18 @@ async function updateSettings(settings: Partial<AppState["settings"]>) {
   if (settings.requestStatsAutoSyncEnabled === true) {
     await requireDataConsent("cloudSave");
   }
+  if (settings.timedActivityRefreshEnabled === false) {
+    const session = await loadTimedActivityRefreshSessionState();
+    const task = activeSiteDataTask;
+    if (session.activeRunId || task?.progress?.taskType === "activity") {
+      await stopActivityRefresh({ runId: session.activeRunId, taskId: task?.taskId }, "timed_disabled");
+    }
+  }
   let timedActivityRefreshToggle: boolean | undefined;
-  let timedRunIdToRetire: string | undefined;
   let beforeTimedTargetSignature = "";
   let afterTimedTargetSignature = "";
-  if (settings.timedActivityRefreshEnabled === false) {
-    timedRunIdToRetire = (await loadTimedActivityRefreshSessionState()).activeRunId;
-  }
   const nextState = await updateAppState((state) => {
-    timedActivityRefreshToggle = settings.timedActivityRefreshEnabled;
+    timedActivityRefreshToggle = settings.timedActivityRefreshEnabled === state.settings.timedActivityRefreshEnabled ? undefined : settings.timedActivityRefreshEnabled;
     beforeTimedTargetSignature = timedActivityTargetSignature(state);
     const next = {
       ...state,
@@ -2142,7 +2612,7 @@ async function updateSettings(settings: Partial<AppState["settings"]>) {
     };
     afterTimedTargetSignature = timedActivityTargetSignature(next);
     return next;
-  });
+  }, Object.keys(settings).every((key) => key === "timedActivityRefreshIntervalMinutes"));
   if (timedActivityRefreshToggle === true) {
     const now = new Date();
     const intervalMs = nextState.settings.timedActivityRefreshIntervalMinutes * 60_000;
@@ -2168,14 +2638,19 @@ async function updateSettings(settings: Partial<AppState["settings"]>) {
       controllerHeartbeatAt: undefined,
       pendingDue: false
     });
-    if (timedRunIdToRetire) {
-      retireTimedActivityTask(timedRunIdToRetire);
-    }
     if (beforeTimedTargetSignature !== afterTimedTargetSignature) {
       await invalidateTimedActivityNoTargetSessionStateIfTargetable(nextState);
     }
   } else if (beforeTimedTargetSignature !== afterTimedTargetSignature) {
     await invalidateTimedActivityNoTargetSessionStateIfTargetable(nextState);
+  }
+  if (settings.timedActivityRefreshIntervalMinutes !== undefined && timedActivityRefreshToggle !== true) {
+    const session = await loadTimedActivityRefreshSessionState();
+    const base = Date.parse(session.lastFinishedAt ?? session.enabledAt ?? "");
+    await patchTimedActivityRefreshSessionState({
+      nextDueAt: new Date((Number.isFinite(base) ? base : Date.now()) + nextState.settings.timedActivityRefreshIntervalMinutes * 60_000).toISOString(),
+      pendingDue: false
+    });
   }
   await reconcileRequestStatsAutoSyncAlarm();
   return nextState;
@@ -2208,6 +2683,37 @@ function registerSessionStorageBroadcast(): void {
     });
   } catch {
     // Tests and older browser surfaces may not expose storage change events.
+  }
+}
+
+function registerEmojiResourceBroadcast(): void {
+  let pendingBroadcast = Promise.resolve();
+  try {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local") return;
+      const selected = selectEmojiResourceChanges(changes);
+      if (!Object.keys(selected).length) return;
+      // A slower tab query must not deliver an older directory after a reset.
+      pendingBroadcast = pendingBroadcast.then(() => broadcastEmojiResourceChanges(selected)).catch(() => undefined);
+    });
+  } catch {
+    // Older and test extension surfaces may not expose storage change events.
+  }
+}
+
+async function broadcastEmojiResourceChanges(changes: Record<string, chrome.storage.StorageChange>): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://linux.do/*" });
+    await Promise.all(tabs.map(async (tab) => {
+      try {
+        if (tab.id == null || !tab.url || new URL(tab.url).origin !== "https://linux.do") return;
+        await chrome.tabs.sendMessage(tab.id, { type: EMOJI_RESOURCE_CHANGED_MESSAGE, changes });
+      } catch {
+        // A matching tab can close or not yet have the content script loaded.
+      }
+    }));
+  } catch {
+    // New subscribers load the current directory/progress when they mount.
   }
 }
 
@@ -2282,10 +2788,12 @@ async function persistContentRequestStats(
 }
 
 async function persistRequestStatsUpdate(generation: number, updater: (state: AppState) => AppState) {
-  const current = await loadState();
-  const next = updater(current);
-  if (generation !== stateWriteGeneration) return;
-  await saveState(next);
+  await dredgeRuns.serialize(async () => {
+    const current = await loadState();
+    const next = updater(current);
+    if (generation !== stateWriteGeneration) return;
+    await saveState(next);
+  });
 }
 
 function parseRequestStatsAttemptAt(value: string): Date | undefined {
@@ -2345,16 +2853,18 @@ async function refreshState(
   const generation = stateWriteGeneration;
   const current = await loadState();
   const { state, result } = await run(current);
-  const next = { ...state, lastSync: result };
-  if (generation !== stateWriteGeneration) {
-    return ok(await staleStateWriteResponse("已导入配置，较早的刷新结果已丢弃。"));
-  }
-  await saveState(next);
-  return ok(next);
+  return dredgeRuns.serialize(async () => {
+    if (generation !== stateWriteGeneration) return ok(await staleStateWriteResponse("已导入配置，较早的刷新结果已丢弃。"));
+    // Interval edits are safe during a round. Retain the latest settings when committing fetched data.
+    const latest = await loadState();
+    const next = { ...state, settings: latest.settings, lastSync: result };
+    await saveState(next);
+    return ok(next);
+  });
 }
 
-async function updateAppState(updater: (state: AppState) => AppState | Promise<AppState>): Promise<AppState> {
-  const generation = invalidateStateWriters();
+async function updateAppState(updater: (state: AppState) => AppState | Promise<AppState>, preserveRunningRefresh = false): Promise<AppState> {
+  const generation = preserveRunningRefresh ? stateWriteGeneration : invalidateStateWriters();
   const current = await loadState();
   const next = await updater(current);
   if (generation !== stateWriteGeneration) {
@@ -2365,6 +2875,7 @@ async function updateAppState(updater: (state: AppState) => AppState | Promise<A
 }
 
 function invalidateStateWriters(): number {
+  if (activeSiteDataTask?.progress?.taskType === "activity") activeSiteDataTask.controller.abort(new ActivityRequestError("cancelled"));
   stateWriteGeneration += 1;
   return stateWriteGeneration;
 }

@@ -2,6 +2,7 @@ import React from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OverlayProvider } from "./FloatingLayer";
 import { FriendNoteDialog, FriendNoteEditButton, FriendNotePreview, friendNoteTooltipPosition } from "./FriendNoteEditor";
 
 describe("friend note preview", () => {
@@ -52,11 +53,18 @@ describe("friend note preview", () => {
     );
     const preview = host.querySelector<HTMLElement>(".friend-note-preview");
 
-    await act(async () => preview?.focus());
+    await act(async () => {
+      preview?.focus();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
 
     expect(tooltipPortalTarget.querySelector("[role='tooltip']")?.textContent).toBe("一段会被组件宽度截断的好友备注全文");
     expect(document.body.querySelector("[role='tooltip']")?.textContent).toBe("一段会被组件宽度截断的好友备注全文");
-    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await act(async () => {
+      preview?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
     expect(document.body.querySelector("[role='tooltip']")).toBeNull();
 
     await act(async () => preview?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
@@ -117,20 +125,40 @@ describe("friend note edit button", () => {
     expect(button?.classList.contains("has-note")).toBe(true);
     expect(button?.getAttribute("aria-label")).toBe("编辑好友备注");
     expect(button?.getAttribute("title")).toBeNull();
-    await act(async () => button?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(tooltipPortalTarget.querySelector("[role='tooltip']")?.textContent).toBe("NAS");
 
-    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await act(async () => button?.click());
+    expect(onClick).toHaveBeenCalledOnce();
     expect(document.body.querySelector("[role='tooltip']")).toBeNull();
 
-    await act(async () => button?.focus());
+    onClick.mockClear();
+    await act(async () => {
+      button?.focus();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(document.body.querySelector("[role='tooltip']")?.textContent).toBe("NAS");
+
+    const composingEscape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+    Object.defineProperty(composingEscape, "isComposing", { value: true });
+    await act(async () => button?.dispatchEvent(composingEscape));
+    expect(document.body.querySelector("[role='tooltip']")?.textContent).toBe("NAS");
+
+    await act(async () => {
+      button?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(document.body.querySelector("[role='tooltip']")).toBeNull();
 
     await act(async () => button?.blur());
-    expect(document.body.querySelector("[role='tooltip']")).toBeNull();
-
     await act(async () => button?.focus());
     expect(document.body.querySelector("[role='tooltip']")?.textContent).toBe("NAS");
+
 
     await act(async () => button?.click());
     expect(onClick).toHaveBeenCalledOnce();
@@ -151,6 +179,9 @@ describe("friend note edit button", () => {
     await act(async () => button?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
     await act(async () => button?.focus());
     expect(document.body.querySelector("[role='tooltip']")).toBeNull();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => button?.dispatchEvent(escape));
+    expect(escape.defaultPrevented).toBe(false);
 
     await act(async () => button?.click());
     expect(onClick).toHaveBeenCalledOnce();
@@ -216,6 +247,96 @@ describe("friend note dialog", () => {
     await act(async () => root.unmount());
   });
 
+
+  it("owns dialog overlay layers and hides an already visible note tooltip", async () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("friend-note-preview") ? 100 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("friend-note-preview") ? 220 : 0;
+    });
+    const onSave = vi.fn(async () => ({ ok: true }));
+    const element = (showDialog: boolean) => (
+      <>
+        <FriendNotePreview note="一段会被组件宽度截断的好友备注全文" surface="settings" />
+        {showDialog ? <FriendNoteDialog initialNote="NAS" username="neo" onClose={() => undefined} onSave={onSave} /> : null}
+      </>
+    );
+    const { host, rerender, root } = await render(element(false));
+    const preview = host.querySelector<HTMLElement>(".friend-note-preview");
+
+    await act(async () => preview?.focus());
+    expect(host.querySelector("[role='tooltip']")?.textContent).toBe("一段会被组件宽度截断的好友备注全文");
+
+    await rerender(element(true));
+
+    expect(host.querySelector("[role='tooltip']")).toBeNull();
+    expect(host.querySelector(".friend-note-modal[role='dialog'] .app-overlay-host-dialog.modal-overlay-host")).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+
+
+  it("does not restore focus to the edit trigger when closed from the backdrop", async () => {
+    const onClose = vi.fn();
+    const restoreTarget = document.createElement("button");
+    restoreTarget.textContent = "编辑备注";
+    document.body.append(restoreTarget);
+    const restoreFocusRef = { current: restoreTarget };
+    const { host, root } = await render(
+      <FriendNoteDialog
+        initialNote="NAS"
+        username="neo"
+        onClose={onClose}
+        onSave={async () => ({ ok: true })}
+        restoreFocusRef={restoreFocusRef}
+      />
+    );
+    const input = host.querySelector<HTMLInputElement>(".friend-note-field input");
+    await act(async () => input?.focus());
+
+    await act(async () => host.querySelector<HTMLElement>(".friend-note-backdrop")?.click());
+
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(restoreTarget);
+    await act(async () => root.unmount());
+  });
+
+  it("waits for close state to re-enable the trigger before restoring focus", async () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(true);
+      const triggerRef = React.useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button className="restore-trigger" ref={triggerRef} disabled={open} type="button">
+            编辑备注
+          </button>
+          {open ? (
+            <FriendNoteDialog
+              initialNote="NAS"
+              username="neo"
+              onClose={() => setOpen(false)}
+              onSave={async () => ({ ok: true })}
+              restoreFocusRef={triggerRef}
+            />
+          ) : null}
+        </>
+      );
+    }
+    const { host, root } = await render(<Harness />);
+    const trigger = host.querySelector<HTMLButtonElement>(".restore-trigger")!;
+    expect(trigger.disabled).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector(".friend-note-modal input"));
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(trigger.disabled).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    await act(async () => root.unmount());
+  });
+
   it("cancels from the button, backdrop, and Escape", async () => {
     const onClose = vi.fn();
     const { host, root } = await render(
@@ -224,7 +345,26 @@ describe("friend note dialog", () => {
 
     await act(async () => buttonByText(host, "取消").click());
     await act(async () => host.querySelector<HTMLElement>(".friend-note-backdrop")?.click());
-    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+
+    const preventedEscape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    preventedEscape.preventDefault();
+    await act(async () => document.dispatchEvent(preventedEscape));
+    const composingEscape = new KeyboardEvent("keydown", { key: "Escape" });
+    Object.defineProperty(composingEscape, "isComposing", { value: true });
+    await act(async () => document.dispatchEvent(composingEscape));
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true })));
+    const topDialog = document.createElement("section");
+    topDialog.setAttribute("role", "dialog");
+    topDialog.setAttribute("aria-modal", "true");
+    host.append(topDialog);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    topDialog.remove();
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await Promise.resolve();
+    });
 
     expect(onClose).toHaveBeenCalledTimes(3);
     await act(async () => root.unmount());
@@ -235,8 +375,11 @@ async function render(element: React.ReactNode) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(element));
-  return { host, root };
+  await act(async () => root.render(<OverlayProvider target={host}>{element}</OverlayProvider>));
+  async function rerender(next: React.ReactNode) {
+    await act(async () => root.render(<OverlayProvider target={host}>{next}</OverlayProvider>));
+  }
+  return { host, rerender, root };
 }
 
 function setInputValue(input: HTMLInputElement, value: string) {

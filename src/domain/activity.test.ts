@@ -214,6 +214,47 @@ describe("activity normalization", () => {
     expect(plainTextFromHtmlish("<p>hello&nbsp;<strong>world</strong>&hellip;</p>")).toBe("hello world...");
   });
 
+  it.each([1, 4, 5])("adds display-only emoji metadata without changing legacy user action %s fields", (actionType) => {
+    const action = {
+      action_type: actionType,
+      title: 'title <img alt=":+1:">',
+      topic_title: "unused title",
+      topic_id: 12,
+      post_id: 34,
+      excerpt: '<p>before <img alt=":中文_表情:"> after</p>'
+    };
+    const { displayText, ...legacy } = normalizeUserAction("friend", action)!;
+    const { displayText: ignored, ...expectedLegacy } = normalizeUserAction("friend", { ...action, excerpt: "before after" })!;
+    expect(legacy).toEqual(expectedLegacy);
+    expect(legacy.title).toBe(action.title);
+    expect(legacy.topicTitle).toBe(action.title);
+    expect(displayText).toEqual({ title: "title :+1:", topicTitle: "title :+1:", excerpt: "before :中文_表情: after" });
+  });
+
+  it("retains boost raw precedence and shows emoji-only cooked content without adding matching text", () => {
+    const rawBoost = normalizeBoost({ raw: "raw text", cooked: '<img alt=":hugs:">', post: { topic_title: "selected", title: "unused" } });
+    expect(rawBoost.boostText).toBe("raw text");
+    expect(rawBoost.displayText).toBeUndefined();
+    const cookedBoost = normalizeBoost({ cooked: '<p><img class="emoji" title=":hugs:"></p>', post: { title: "fallback", excerpt: 'body <img alt=":+1:">' } });
+    expect(cookedBoost.boostText).toBeUndefined();
+    expect(cookedBoost.excerpt).toBe("body");
+    expect(cookedBoost.displayText).toEqual({ boostText: ":hugs:", excerpt: "body :+1:" });
+  });
+
+  it("preserves reaction title source precedence and cleans the existing fancy_title fallback for display", () => {
+    const post = { topic: { fancy_title: 'Fancy <img alt=":heart:">' }, excerpt: '<img alt=":hugs:">' };
+    const reaction = normalizeReaction({ post, reaction: { reaction_value: "hugs" } });
+    expect(reaction.title).toBe(post.topic.fancy_title);
+    expect(reaction.excerpt).toBeUndefined();
+    expect(reaction.displayText).toEqual({ title: "Fancy :heart:", topicTitle: "Fancy :heart:", excerpt: ":hugs:" });
+    const selected = normalizeReaction({ post: { ...post, topic_title: "selected" } });
+    expect(selected.title).toBe("selected");
+    expect(selected.displayText).toEqual({ excerpt: ":hugs:" });
+    const nested = normalizeReaction({ post: { topic: { ...post.topic, title: "nested" } } });
+    expect(nested.title).toBe("nested");
+    expect(nested.displayText).toBeUndefined();
+  });
+
   it("sorts mixed feed items by time desc and stable id asc", () => {
     const items: ActivityItem[] = [
       { id: "reaction:2", username: "a", kind: "reaction", title: "b", occurredAt: "2026-06-27T00:00:00.000Z" },

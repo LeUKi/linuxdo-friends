@@ -1,0 +1,58 @@
+Feed virtualization checks evidence
+Date: 2026-10-02
+
+Final full test evidence after ResizeObserver scheduling fix
+- Command: npm test
+- Log: .omx/feed-virtual-qa/final-20261002T-finalRO-01-npm-test.log
+- Result: exit=0; Vitest 87 files passed; Vitest 1,343 tests passed; Node TAP 10 tests passed.
+
+Final source checks after ResizeObserver scheduling fix
+- Typecheck: .omx/feed-virtual-qa/final-20261002T-finalRO-02-typecheck.log -> exit=0.
+- Build: .omx/feed-virtual-qa/final-20261002T-finalRO-03-build.log -> exit=0; Chrome/Firefox production builds passed; large chunk warnings remain.
+- Bundle guard: .omx/feed-virtual-qa/final-20261002T-finalRO-04-check-bundles.log -> exit=0; virtualStylesInline=true for Chrome and Firefox.
+- Firefox lint: .omx/feed-virtual-qa/final-20261002T-finalRO-05-firefox-lint.log -> exit=0; 0 errors, 0 notices, 8 warnings.
+- Diff whitespace: .omx/feed-virtual-qa/final-20261002T-finalRO-06-diff-check.log -> exit=0.
+- QA copy refresh: .omx/feed-virtual-qa/final-20261002T-finalRO-07-qa-copy-refresh.log -> Chrome/Firefox QA manifests, seed files, seed script syntax, content-script virtual CSS, and 1000 fixture counts passed; Firefox QA copy is ready for finalRO payload loading.
+
+Performance full-matrix evidence
+- Summary JSON: docs/qa/feed-virtualization/performance/full-matrix-summary-latest.json
+- Summary Markdown: docs/qa/feed-virtualization/performance/full-matrix-summary-latest.md
+- Generated: 2026-10-02T12:03:55.178Z
+- Status: complete; all 9 gates pass.
+- Criteria: 1000/5000 warm median at least 50% faster than baseline; 100-item warm median no worse than max(5ms, 10% baseline); current mounted cards <= 80; p95 report-only.
+- Warm medians: 100 feed 23ms vs 111ms (79.28%); 100 finds 23ms vs 119ms (80.67%); 1000 feed 28ms vs 1062ms (97.36%); 1000 finds 28ms vs 1200ms (97.67%); 5000 feed 37ms vs 6299ms (99.41%); 5000 finds 30ms vs 6588ms (99.54%).
+- Mounted cards: current max 17 for 100/1000/5000, within limit 80.
+- Source method: exported docs/qa/feed-virtualization/performance raw metric v2 source reports, copied from .omx/feed-virtual-qa/reports; comparable Firefox 156 / 1280px / inner scroll / light / non-Shadow DOM environment, using the same window viewport. Window-scroll is functional evidence, not part of the performance matrix. 5000 warm uses 4x5 independent batches for both current and baseline after earlier 5000 warm OOM partials were discarded.
+
+
+Firefox actual-window regression timeline
+- Repaired failure records retained: .omx/feed-virtual-qa/reports/report-1790941362491.json had -10px round-trip prepend anchor drift; .omx/feed-virtual-qa/reports/report-1790941492117.json had -5px lifecycle anchor drift and same-tab top failure. These are regression records, not passing evidence. The early same-tab top failure used the wrong assertion; QA was corrected to target the toolbar-inclusive position, separate from the production ResizeObserver scheduling fix.
+- Passing window repair evidence: docs/qa/feed-virtualization/firefox-window-reading-report-1790941855489.json -> window scroll, Firefox 156, reading restore 0px, delete survivor 0px, no new ResizeObserver warning reported.
+- Passing window lifecycle evidence: docs/qa/feed-virtualization/firefox-window-lifecycle-report-1790941923735.json -> window scroll lifecycle all 6 scenarios passed.
+- Passing inner resource evidence: docs/qa/feed-virtualization/firefox-inner-resource-deltas-report-1790942197650.json -> 360px dark Shadow DOM element scroll, reading restore 0px, delete survivor 0px, addedResources 0, addedTransferSize 0, listener delta 0.
+- Passing inner lifecycle evidence: docs/qa/feed-virtualization/firefox-inner-lifecycle-report-1790942255732.json -> 360px dark Shadow DOM element scroll lifecycle all 6 scenarios passed.
+- Screenshot: docs/qa/feed-virtualization/firefox-360-dark-final.png.
+- Do not use old report-1790942009152 as pass evidence for RO counts; its +50 ResizeObserver instance count was an instrumentation artifact corrected by 1790942197650.
+- Fix note: VirtualActivityList now uses TanStack official requestAnimationFrame measurement scheduling with coalesced ancestor ResizeObserver notifications.
+
+Manual native QA side-panel evidence
+- Firefox temporary QA copy Gecko ID: linuxdo-friends-virtual-fixture-qa@lafish.local
+- Firefox runtime UUID: 92b16d59-3c3d-43ba-b313-52abe8746780
+- Firefox evidence recorded in current CUA transcript screenshots/AX, without new local screenshot files. Native UI showed a Firefox 157 new-version label, but only harness reports explicitly record Firefox 156, so native evidence does not claim an exact Firefox version.
+- Firefox sidebar: seed button confirmed 1,000 activities and 20 friends; native sidebar scrolled to around item 492 tail/493/494, finds showed 1,000, and returning to feed restored the same window.
+- Firefox live linux.do injection: https://linux.do opened normally and associated session 1; the real injected panel showed QA data plus real bundled emoji. The site panel stayed in the 486-499 virtual window after switching to finds 1,000 and back. Sidebar and site-panel reading positions were independent while tab state synchronized across both surfaces.
+- Firefox screenshot caveat: Firefox screenshot mode clicks outside and closes the site panel; only existing harness PNGs are kept locally.
+- Firefox cleanup: temporary QA extension was removed; temporary extension count was confirmed as 0.
+- Chrome QA copy path: .omx/feed-virtual-qa/extension-chrome
+- Chrome extension ID: icdjcdbfgkpkofofgdjddobkaphdeoml
+- Chrome seed page: chrome-extension://icdjcdbfgkpkofofgdjddobkaphdeoml/seed.html
+- Chrome finalRO evidence: QA refresh repaired the acceptance-copy identity generation and the fixed-ID final package was re-enabled by loading the unpacked directory. This was an ignored QA-only copy identity repair, with no production code change and no incorrect key contents recorded. Seed button confirmed 1,000 activities and 20 friends; actual Chrome side panel opened from the QA seed button. The real sidebar stayed in virtual window 546-559 after switching to finds 1,000 and back; screenshots show 552/553/554, and real bundled emoji rendered correctly.
+- Chrome evidence source: current CUA transcript AX/screenshots, without new local screenshot files.
+- Chrome cleanup: this run's two QA IDs, icdjcdbfgkpkofofgdjddobkaphdeoml and apcpagpgikjpnokahehfecebhcnoillf, were both toggled off in the extensions management page and confirmed by AX. Fixtures were kept for review; production cpagb... and other earlier QA extensions were not changed.
+- Scope: native QA side-panel evidence is not a pixel-measurement claim. Firefox live linux.do injection has CUA transcript/AX evidence; Chrome live linux.do injection is not verified because the same configuration already has the production extension installed, and injecting both would risk conflict.
+
+Remaining evidence
+- Full browser x theme x zoom matrix is not verified.
+- Native keyboard traversal from first to last row is not manually verified end-to-end; unit coverage covers the 60-row boundary behavior.
+- Download Blob pressure is not verified; the fixture uses the bundled image live0.
+- Chrome live linux.do integration is not recorded due to the production-extension conflict risk.

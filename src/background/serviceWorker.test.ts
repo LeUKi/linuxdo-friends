@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Blob as NodeBlob } from "node:buffer";
 import { createConfigFingerprint as createConfigFingerprintForTest } from "../domain/configTransfer";
+import { normalizeDredgeRule } from "../domain/laoFinds";
+import { DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY } from "../storage/storage";
+import { EMOJI_CATALOG_STORAGE_KEY } from "../storage/emojiCatalogStorage";
+import { EMOJI_CATALOG_ALARM } from "./emojiCatalog";
+import { EMOJI_IMAGE_ALARM } from "./emojiImages";
+import { bundledEmojiEntries } from "../domain/bundledEmoji";
 import { defaultAppState } from "../domain/defaultState";
 import { addFriendFromProfile, updateFriend, upsertFollowedUser } from "../domain/friends";
 import { isBackgroundCommand } from "../messages/contracts";
@@ -8,7 +15,9 @@ import { SITE_DATA_PROGRESS_STORAGE_KEY } from "../storage/siteDataProgressStora
 import { CLOUD_AUTH_STORAGE_KEY } from "../storage/cloudAuthStorage";
 import { TIMED_ACTIVITY_SESSION_STORAGE_KEY } from "../storage/timedActivityRefreshSessionStorage";
 import { createMockStorage } from "../test/mockStorage";
-import type { AppState } from "../shared/types";
+import type { ActivityRefreshKind, AppState, DredgeExpression, DredgeRule, Username } from "../shared/types";
+import { defaultEmojiImageProgress, type EmojiImageRecord } from "../domain/emojiImages";
+import { EMOJI_IMAGE_PROGRESS_KEY } from "../storage/emojiImageProgressStorage";
 
 describe("message contracts", () => {
   beforeEach(() => {
@@ -28,6 +37,9 @@ describe("message contracts", () => {
   });
 
   it("accepts known commands", () => {
+    expect(isBackgroundCommand({ type: "prioritizeEmojiImages", urls: ["https://linux.do/images/emoji/heart.png?v=16"] })).toBe(true);
+    expect(isBackgroundCommand({ type: "prioritizeEmojiImages", urls: ["https://example.com/image.png"] })).toBe(false);
+    expect(isBackgroundCommand({ type: "prioritizeEmojiImages", urls: Array(201).fill("https://linux.do/a.png") })).toBe(false);
     expect(isBackgroundCommand({ type: "lookupFriendProfile", username: "neil" })).toBe(true);
     expect(isBackgroundCommand({ type: "identifyCurrentAccount" })).toBe(true);
     expect(isBackgroundCommand({ type: "addFriendFromKnownUser", user: { username: "neil", name: "Neo" } })).toBe(true);
@@ -126,7 +138,7 @@ describe("message contracts", () => {
     expect(isBackgroundCommand({ type: "updateSettings", settings: { refreshIntervalMinutes: 1 } })).toBe(false);
     expect(isBackgroundCommand({ type: "updateSettings", settings: { refreshIntervalMinutes: 5 } })).toBe(false);
     expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshScopeMode: "bad" } })).toBe(false);
-    expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: 4 } })).toBe(false);
+    expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: 9 / 60 } })).toBe(false);
     expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: 5 } })).toBe(true);
     expect(isBackgroundCommand({ type: "updateSettings", settings: { requestStatsAutoSyncEnabled: "yes" } })).toBe(false);
     expect(isBackgroundCommand({ type: "openActivityLink", url: "https://example.com/t/topic/1" })).toBe(false);
@@ -150,6 +162,317 @@ describe("message contracts", () => {
         }
       }
     });
+  });
+
+  it("waits for the startup migration before serving state and keeps an untouched backup", async () => {
+    const legacy = { ...laoFindsNotificationState(), dredgeRules: [{ schemaVersion: 2, id: "old", name: "Old", enabled: true, mode: "allow", usernames: "all", kinds: ["reply"], patterns: ["AI"], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }] };
+    let releaseWrite!: () => void;
+    const heldWrite = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const { send, localStorage } = await setupWorker({ initialState: legacy, configureLocalStorage(storage) {
+      const originalSet = storage.set.bind(storage);
+      vi.spyOn(storage, "set").mockImplementation(async (values) => {
+        if (DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY in values) await heldWrite;
+        await originalSet(values);
+      });
+    } });
+    const settled = vi.fn();
+    const response = send({ type: "getState" }).then((value) => { settled(); return value; });
+    await flushAsync();
+    expect(settled).not.toHaveBeenCalled();
+    expect(localStorage.dump().linuxdoFriendsState).toEqual(legacy);
+    releaseWrite();
+    expect(await response).toMatchObject({ ok: true, data: { dredgeRules: [{ id: "old", schemaVersion: 4 }], laoFindsStartedAt: legacy.laoFindsStartedAt, laoFindsItems: legacy.laoFindsItems } });
+    expect(localStorage.dump()[DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY]).toEqual(legacy);
+  });
+
+  it("does not let a pending startup migration resurrect data after a full reset", async () => {
+    const legacy = { ...defaultAppState, dredgeRules: [{ schemaVersion: 2, id: "old", name: "Old", enabled: true, mode: "allow", usernames: "all", kinds: ["reply"], patterns: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }] };
+    let releaseWrite!: () => void;
+    const heldWrite = new Promise<void>((resolve) => { releaseWrite = resolve; });
+    const { send, localStorage } = await setupWorker({ initialState: legacy, configureLocalStorage(storage) {
+      const originalSet = storage.set.bind(storage);
+      vi.spyOn(storage, "set").mockImplementation(async (values) => {
+        if (DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY in values) await heldWrite;
+        await originalSet(values);
+      });
+    } });
+    const resetting = send({ type: "resetExtension" });
+    await flushAsync();
+    releaseWrite();
+    await resetting;
+    await flushAsync();
+    expect((localStorage.dump().linuxdoFriendsState as AppState).dredgeRules).toEqual([]);
+    expect(localStorage.dump()).not.toHaveProperty(DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY);
+  });
+
+  it("reports a migration error without writing data and still allows an explicit reset", async () => {
+    const invalid = { ...defaultAppState, dredgeRules: [{ schemaVersion: 99, id: "future" }] };
+    const { send, localStorage } = await setupWorker({ initialState: invalid });
+    expect(await send({ type: "getState" })).toMatchObject({ ok: false, error: "打捞规则版本不支持。" });
+    expect(localStorage.dump().linuxdoFriendsState).toEqual(invalid);
+    expect(localStorage.dump()).not.toHaveProperty(DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY);
+    expect(await send({ type: "resetExtension" })).toMatchObject({ ok: true, data: { dredgeRules: [] } });
+    expect(await send({ type: "getState" })).toMatchObject({ ok: true, data: { dredgeRules: [] } });
+  });
+
+  it("serves and refreshes the emoji catalog while preserving the dredge start point and rule references", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ custom: [{ name: "heart", url: "/images/emoji/heart.png" }] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const state = laoFindsNotificationState();
+    const { send, localStorage } = await setupWorker({ initialState: state, initialEmojiCatalog: { schemaVersion: 1, entries: [] } });
+    expect(await send({ type: "getEmojiCatalog" })).toMatchObject({ ok: true, data: { entries: expect.arrayContaining([expect.objectContaining({ name: "heart" })]) } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await send({ type: "refreshEmojiCatalog", force: true })).toMatchObject({ ok: true, data: { entries: [{ name: "heart", group: "custom" }] } });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith("https://linux.do/emojis.json", expect.any(Object));
+    const saved = localStorage.dump().linuxdoFriendsState as AppState;
+    expect(saved.laoFindsStartedAt).toBe(state.laoFindsStartedAt);
+    expect(saved.laoFindsItems).toEqual(state.laoFindsItems);
+    expect(saved.dredgeRules).toEqual(state.dredgeRules);
+    expect(saved.requestStats).toMatchObject({ total: 1, byFamily: { emoji: 1 } });
+  });
+
+  it("keeps bundled images ready when the first online catalog refresh fails", async () => {
+    const fetchImpl = vi.fn(async () => { throw new Error("offline"); });
+    vi.stubGlobal("fetch", fetchImpl);
+    const worker = await setupWorker({ initialEmojiCatalog: { schemaVersion: 1, entries: [] } });
+    expect(await worker.send({ type: "refreshEmojiCatalog", force: true })).toMatchObject({ ok: true, data: { lastError: expect.any(String) } });
+    await flushAsync();
+    expect(await worker.send({ type: "getEmojiImageProgress" })).toMatchObject({ ok: true, data: { phase: "complete", bundled: bundledEmojiEntries.length, total: 0, failed: 0 } });
+    expect(worker.imageStore.inventory).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads cached emoji files for own linux.do and extension senders without a network request", async () => {
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const worker = await setupWorker();
+    await flushAsync();
+    const epoch = await worker.imageStore.getEpoch();
+    const record: EmojiImageRecord = {
+      url: "https://linux.do/uploads/hugs.png?v=15", names: ["hugs"], cachedAt: "2026-09-30T00:00:00.000Z",
+      contentType: "image/png", byteLength: 3, blob: new NodeBlob([new Uint8Array([0, 128, 255])], { type: "image/png" }) as unknown as Blob
+    };
+    await worker.imageStore.put(record, epoch);
+    const before = worker.localStorage.dump().linuxdoFriendsState;
+    for (const url of ["https://linux.do/t/topic/1", "chrome-extension://linuxdo-friends/src/side-panel/index.html"]) {
+      expect(await worker.send({ type: "getCachedEmojiImage", name: "hugs", url: "https://linux.do/uploads/hugs.png?v=16" }, { id: "linuxdo-friends", url })).toMatchObject({
+        ok: true, data: { found: true, base64: "AID/", url: record.url, names: ["hugs"], cacheEpoch: epoch, byteLength: 3 }
+      });
+    }
+    expect(await worker.send({ type: "getCachedEmojiImage", name: "unknown" }, { id: "linuxdo-friends", url: "https://linux.do/" })).toEqual({ ok: true, data: { found: false, cacheEpoch: epoch } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(worker.localStorage.dump().linuxdoFriendsState).toEqual(before);
+  });
+
+  it("rejects cached image reads with invalid senders or parameters before accessing files", async () => {
+    const worker = await setupWorker();
+    for (const sender of [{}, { id: "another", url: "https://linux.do/" }, { id: "linuxdo-friends", url: "https://example.com/" }]) {
+      expect(await worker.send({ type: "getCachedEmojiImage", name: "hugs" }, sender)).toMatchObject({ ok: false, error: expect.stringContaining("来源") });
+    }
+    expect(await worker.send({ type: "getCachedEmojiImage", name: "hugs", url: "https://example.com/a.png" }, { id: "linuxdo-friends", url: "https://linux.do/" })).toMatchObject({ ok: false, reason: "unknown_command" });
+    expect(worker.imageStore.get).not.toHaveBeenCalled();
+  });
+
+  it("does not block cached image reads on an active catalog request", async () => {
+    const pending = createPendingJsonFetch({ custom: [] });
+    vi.stubGlobal("fetch", pending.fetchImpl);
+    const worker = await setupWorker();
+    const refreshing = worker.send({ type: "refreshEmojiCatalog", force: true });
+    await flushAsync();
+    let result: unknown;
+    const reading = worker.send({ type: "getCachedEmojiImage", name: "unknown" }, { id: "linuxdo-friends", url: "https://linux.do/" }).then((response) => { result = response; });
+    await flushAsync();
+    const beforeCatalogCompletes = result;
+    pending.release();
+    await Promise.all([refreshing, reading]);
+    expect(beforeCatalogCompletes).toMatchObject({ ok: true, data: { found: false } });
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps image downloads outside AppState writes and cancels late files when clearing", async () => {
+    let finish!: (response: Response) => void;
+    const fetchImpl = vi.fn((_url: unknown, _init?: RequestInit) => new Promise<Response>((resolve) => { finish = resolve; }));
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close() {} })));
+    const worker = await setupWorker({
+      initialState: defaultAppState,
+      initialEmojiCatalog: { schemaVersion: 1, entries: [{ name: "heart", url: "https://linux.do/images/emoji/heart.png", group: "test" }], lastSuccessAt: new Date().toISOString() }
+    });
+    await flushAsync();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await worker.send({ type: "getEmojiImageProgress" })).toMatchObject({ ok: true, data: { phase: "downloading", total: 1 } });
+    expect(await worker.send({ type: "updateSettings", settings: { openActivityLinksInPage: false } })).toMatchObject({ ok: true, data: { settings: { openActivityLinksInPage: false } } });
+    expect(await worker.send({ type: "clearCache" })).toMatchObject({ ok: true });
+    expect(worker.imageStore.clear).not.toHaveBeenCalled();
+    expect(await worker.send({ type: "clearEmojiImageCache" })).toMatchObject({ ok: true, data: { phase: "paused", pauseReason: "cleared", userPaused: true } });
+    expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    finish(new Response("png", { headers: { "content-type": "image/png" } }));
+    await flushAsync();
+    expect(worker.imageStore.put).not.toHaveBeenCalled();
+    await worker.triggerStartup();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(worker.localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).toMatchObject({ entries: [{ name: "heart" }] });
+    expect(worker.localStorage.dump()[EMOJI_IMAGE_PROGRESS_KEY]).toMatchObject({ userPaused: true, cached: 0 });
+    expect((worker.localStorage.dump().linuxdoFriendsState as AppState).requestStats.total).toBe(0);
+  });
+
+  it("does not wait for an image request to finish a full reset", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    const worker = await setupWorker({
+      initialEmojiCatalog: { schemaVersion: 1, entries: [{ name: "heart", url: "https://linux.do/images/emoji/heart.png", group: "test" }], lastSuccessAt: new Date().toISOString() }
+    });
+    await flushAsync();
+    expect(await worker.send({ type: "resetExtension" })).toMatchObject({ ok: true });
+    expect(worker.imageStore.clear).toHaveBeenCalledTimes(1);
+    finish(new Response("png", { headers: { "content-type": "image/png" } }));
+    await flushAsync();
+    expect(worker.imageStore.put).not.toHaveBeenCalled();
+    expect(worker.localStorage.dump()[EMOJI_IMAGE_PROGRESS_KEY]).toMatchObject({ phase: "complete", total: 0, bundled: bundledEmojiEntries.length });
+    expect(worker.localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).toMatchObject({ entries: [] });
+  });
+
+  it("resets core configuration and explicitly reports an unavailable image store", async () => {
+    const worker = await setupWorker({ initialState: laoFindsNotificationState() });
+    worker.imageStore.clear.mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    const response = await worker.send({ type: "resetExtension" });
+    expect(response).toMatchObject({ ok: true, data: { dredgeRules: [], lastSync: { ok: false, message: expect.stringContaining("下载图片未能清理") } } });
+    expect((worker.localStorage.dump().linuxdoFriendsState as AppState).dredgeRules).toEqual([]);
+    expect(await worker.send({ type: "getEmojiImageProgress" })).toMatchObject({ ok: true, data: { userPaused: true } });
+  });
+
+  it("uses a ready page once when the image server cooldown expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.parse("2026-09-29T00:00:00Z");
+    vi.setSystemTime(startedAt);
+    const fetchImpl = vi.fn(async () => new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge", "retry-after": "60" } }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const worker = await setupWorker({
+      initialEmojiCatalog: { schemaVersion: 1, entries: [{ name: "heart", url: "https://linux.do/images/emoji/heart.png", group: "test" }], lastSuccessAt: new Date().toISOString() },
+      configureLocalStorage: (storage) => { void storage.set({ [EMOJI_IMAGE_PROGRESS_KEY]: { ...defaultEmojiImageProgress(), phase: "paused", pauseReason: "challenge", retryAt: new Date(startedAt + 86400000).toISOString(), rateLimitUntil: new Date(startedAt + 60000).toISOString() } }); }
+    });
+    const heartbeat = { type: "linuxdoFriends.pageHeartbeat", url: "https://linux.do/latest", status: "ready", hasLauncher: true };
+    const sender = { tab: { id: 777, url: "https://linux.do/latest", active: true } as chrome.tabs.Tab };
+    await worker.send(heartbeat, sender);
+    await flushAsync();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    vi.setSystemTime(startedAt + 30000);
+    await worker.send(heartbeat, sender);
+    vi.setSystemTime(startedAt + 60000);
+    await worker.triggerAlarm(EMOJI_IMAGE_ALARM);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await worker.send({ type: "getEmojiImageProgress" })).toMatchObject({ ok: true, data: { phase: "paused", pageRecoveryUsed: true } });
+    vi.setSystemTime(startedAt + 120000);
+    await worker.send(heartbeat, sender);
+    await worker.triggerAlarm(EMOJI_IMAGE_ALARM);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns an emoji busy result while a profile request is pending", async () => {
+    const pending = createPendingJsonFetch({ user: { username: "neo", name: "Neo" } });
+    vi.stubGlobal("fetch", pending.fetchImpl);
+    const { send } = await setupWorker({ initialEmojiCatalog: { schemaVersion: 1, entries: [] } });
+    const profile = send({ type: "lookupFriendProfile", username: "neo" });
+    await flushAsync();
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+    const response = await send({ type: "refreshEmojiCatalog", force: true });
+    expect(response).toMatchObject({ ok: true, data: { entries: expect.arrayContaining([expect.objectContaining({ name: "heart" })]), lastError: "后台任务正在运行，请稍后更新表情目录。" } });
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+    pending.release();
+    await profile;
+  });
+
+  it("serves migrated state and page status without waiting for a pending emoji fetch", async () => {
+    const pending = createPendingJsonFetch({ custom: [{ name: "loaded" }] });
+    vi.stubGlobal("fetch", pending.fetchImpl);
+    const legacy = {
+      ...defaultAppState,
+      laoFindsStartedAt: "2026-09-01T00:00:00.000Z",
+      dredgeRules: [{ schemaVersion: 2, id: "old", name: "Old", enabled: true, mode: "allow", usernames: "all", kinds: ["reply"], patterns: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z" }]
+    };
+    const { send } = await setupWorker({ initialState: legacy, initialEmojiCatalog: { schemaVersion: 1, entries: [] } });
+    const refreshing = send({ type: "refreshEmojiCatalog", force: true });
+    await flushAsync();
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+    let stateResponse: unknown;
+    let pageResponse: unknown;
+    const readingState = send({ type: "getState" }).then((response) => { stateResponse = response; });
+    const readingPage = send({ type: "getPageScriptStatus" }).then((response) => { pageResponse = response; });
+    await flushAsync();
+    const stateBeforeCompletion = stateResponse;
+    const pageBeforeCompletion = pageResponse;
+    pending.release();
+    await Promise.all([refreshing, readingState, readingPage]);
+    expect(stateBeforeCompletion).toMatchObject({ ok: true, data: { dredgeRules: [{ id: "old", schemaVersion: 4 }], laoFindsStartedAt: legacy.laoFindsStartedAt, requestStats: { total: 0 } } });
+    expect(pageBeforeCompletion).toMatchObject({ ok: true, data: { status: "missing", connectedCount: 0 } });
+  });
+
+  it("recovers a challenged emoji catalog once on the busy retry alarm while ready heartbeats continue", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.parse("2026-09-29T00:00:00.000Z");
+    vi.setSystemTime(startedAt);
+    const pending = createPendingJsonFetch({ user: { username: "neo", name: "Neo" } });
+    vi.stubGlobal("fetch", pending.fetchImpl);
+    const pageRequest = vi.fn(async () => ({
+      ok: true,
+      catalog: { custom: [{ name: "recovered" }] },
+      requestCount: 1,
+      requestAttemptedAts: [new Date().toISOString()]
+    }));
+    const { send, triggerAlarm, localStorage, alarms } = await setupWorker({
+      initialEmojiCatalog: { schemaVersion: 1, entries: [], waitingForPage: true, nextRetryAt: new Date(startedAt + 24 * 60 * 60 * 1000).toISOString() },
+      tabs: {
+        query: vi.fn(async () => [{ id: 777, url: "https://linux.do/latest", active: true } as chrome.tabs.Tab]),
+        sendMessage: pageRequest
+      }
+    });
+    const profile = send({ type: "lookupFriendProfile", username: "neo" });
+    await flushAsync();
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+    const heartbeat = { type: "linuxdoFriends.pageHeartbeat", url: "https://linux.do/latest", status: "ready", hasLauncher: true };
+    const sender = { tab: { id: 777, url: "https://linux.do/latest", active: true } as chrome.tabs.Tab };
+    await send(heartbeat, sender);
+    await flushAsync();
+    expect(pageRequest).not.toHaveBeenCalled();
+    expect(alarms.create).toHaveBeenCalledWith(EMOJI_CATALOG_ALARM, { when: startedAt + 60_000 });
+    expect(localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).toMatchObject({ waitingForPage: true });
+
+    vi.setSystemTime(startedAt + 30_000);
+    await send(heartbeat, sender);
+    pending.release();
+    await profile;
+    vi.setSystemTime(startedAt + 60_000);
+    await triggerAlarm(EMOJI_CATALOG_ALARM);
+    await send({ type: "getState" });
+    expect(pageRequest).toHaveBeenCalledExactlyOnceWith(777, { type: "linuxdoFriends.extractEmojis" });
+    expect(localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).toMatchObject({ entries: [{ name: "recovered", group: "custom" }], lastSuccessAt: new Date(startedAt + 60_000).toISOString() });
+    expect(localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).not.toHaveProperty("waitingForPage", true);
+    expect((localStorage.dump().linuxdoFriendsState as AppState).requestStats.byFamily.emoji).toBe(1);
+
+    for (const offset of [70_000, 80_000, 90_000]) {
+      vi.setSystemTime(startedAt + offset);
+      await send(heartbeat, sender);
+      await triggerAlarm(EMOJI_CATALOG_ALARM);
+    }
+    expect(pageRequest).toHaveBeenCalledTimes(1);
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not resurrect emoji cache or request stats when a refresh completes during reset", async () => {
+    const pending = createPendingJsonFetch({ custom: [{ name: "stale" }] });
+    vi.stubGlobal("fetch", pending.fetchImpl);
+    const { send, localStorage } = await setupWorker({ initialState: laoFindsNotificationState(), initialEmojiCatalog: { schemaVersion: 1, entries: [] } });
+    const refreshing = send({ type: "refreshEmojiCatalog", force: true });
+    await flushAsync();
+    expect(pending.fetchImpl).toHaveBeenCalledTimes(1);
+    const resetting = send({ type: "resetExtension" });
+    await flushAsync();
+    pending.release();
+    await Promise.all([refreshing, resetting]);
+    expect(localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY]).toEqual({ schemaVersion: 1, entries: [] });
+    expect((localStorage.dump().linuxdoFriendsState as AppState).requestStats.total).toBe(0);
+    expect((localStorage.dump().linuxdoFriendsState as AppState).dredgeRules).toEqual([]);
   });
 
   it("clears all Lao Finds items through the service-worker command", async () => {
@@ -191,18 +514,7 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       laoFindsStartedAt: "2026-06-27T00:00:00.000Z",
       dredgeRules: [
-        {
-          schemaVersion: 2,
-          id: "rule-topic",
-          name: "Topic",
-          enabled: true,
-          mode: "allow",
-          usernames: ["neo"],
-          kinds: ["topic"],
-          patterns: [],
-          createdAt: "2026-06-28T00:00:00.000Z",
-          updatedAt: "2026-06-28T00:00:00.000Z"
-        }
+        dredgeRuleFixture({ id: "rule-topic", name: "Topic", username: "neo", kind: "topic" })
       ]
     };
     const { send } = await setupWorker({
@@ -690,13 +1002,13 @@ describe("message contracts", () => {
     await send({
       type: "upsertDredgeRule",
       rule: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         name: "Neo",
         enabled: true,
         mode: "allow",
         usernames: ["neo"],
         kinds: ["topic"],
-        patterns: []
+        expression: null
       }
     });
     await send({ type: "updateSettings", settings: { timedActivityRefreshEnabled: true } });
@@ -758,18 +1070,7 @@ describe("message contracts", () => {
       {
         ...addFriendFromProfile(defaultAppState, { username: "Neo", refreshedAt: "2026-06-28T00:00:00.000Z" }),
         dredgeRules: [
-          {
-            schemaVersion: 2,
-            id: "rule-neo",
-            name: "Neo",
-            enabled: true,
-            mode: "allow",
-            usernames: ["neo"],
-            kinds: ["topic"],
-            patterns: [],
-            createdAt: "2026-06-28T00:00:00.000Z",
-            updatedAt: "2026-06-28T00:00:00.000Z"
-          }
+          dredgeRuleFixture({ id: "rule-neo", name: "Neo", username: "neo", kind: "topic" })
         ]
       },
       "neo",
@@ -814,18 +1115,7 @@ describe("message contracts", () => {
         timedActivityRefreshScopeMode: "rules"
       },
       dredgeRules: [
-        {
-          schemaVersion: 2,
-          id: "rule-ghost",
-          name: "Ghost",
-          enabled: true,
-          mode: "allow",
-          usernames: ["ghost"],
-          kinds: ["topic"],
-          patterns: [],
-          createdAt: "2026-06-28T00:00:00.000Z",
-          updatedAt: "2026-06-28T00:00:00.000Z"
-        }
+        dredgeRuleFixture({ id: "rule-ghost", name: "Ghost", username: "ghost", kind: "topic" })
       ]
     };
     const { send, sessionStorage } = await setupWorker({
@@ -887,6 +1177,180 @@ describe("message contracts", () => {
     });
   });
 
+  it("keeps a whole round exclusive and preserves an interval edit during its network request", async () => {
+    let releaseFetch!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { releaseFetch = resolve; })));
+    const initialState: AppState = {
+      ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() }),
+      settings: { ...defaultAppState.settings, timedActivityRefreshEnabled: true },
+      dredgeRules: [dredgeRuleFixture({ id: "topic-rule", name: "Topic", username: "neo", kind: "topic" })]
+    };
+    const { send } = await setupWorker({ initialState });
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "panel" });
+    const started = await send({ type: "beginDredgeRun", surfaceId: "panel", trigger: "timed" }) as { ok: true; data: { runId: string } };
+    expect(started.ok).toBe(true);
+    for (const command of [
+      { type: "refreshFriendProfiles" }, { type: "syncFollowedUsers" },
+      { type: "refreshFriendActivity", scope: { kind: "reply" } },
+      { type: "setDredgeRuleEnabled", id: "topic-rule", enabled: false }
+    ]) expect(await send(command)).toMatchObject({ ok: false });
+    expect(fetch).not.toHaveBeenCalled();
+    const refresh = send({ type: "refreshFriendActivity", scope: { kind: "topic", usernames: ["neo"] }, trigger: "timed", timedRunId: started.data.runId });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(await send({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: 59 / 60 } })).toMatchObject({ ok: true });
+    releaseFetch(new Response(JSON.stringify({ topics: [] }), { status: 200 }));
+    expect(await refresh).toMatchObject({ ok: true, data: { settings: { timedActivityRefreshIntervalMinutes: 59 / 60 }, lastSync: { ok: true } } });
+    const finished = await send({ type: "finishDredgeRun", runId: started.data.runId, outcome: "success" }) as { ok: true; data: { lastFinishedAt: string; nextDueAt: string } };
+    expect(Date.parse(finished.data.nextDueAt) - Date.parse(finished.data.lastFinishedAt)).toBe(59_000);
+    expect(await send({ type: "setDredgeRuleEnabled", id: "topic-rule", enabled: false })).toMatchObject({ ok: true, data: { dredgeRules: [{ enabled: false }] } });
+    expect(await send({ type: "setDredgeRuleEnabled", id: "missing", enabled: true })).toMatchObject({ ok: false });
+  });
+
+  it("returns a registered round even when the optional lease alarm fails", async () => {
+    const state = addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() });
+    const { send, alarms } = await setupWorker({ initialState: {
+      ...state, settings: { ...state.settings, timedActivityRefreshScopeMode: "all" }
+    } });
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "alarm-panel" });
+    alarms.create.mockImplementation(async (name?: string) => { if (name === "linuxdoFriends.dredgeRunLease") throw new Error("alarm unavailable"); });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "alarm-panel", trigger: "manual" }) as { ok: true; data: { runId: string } };
+    expect(begun.ok).toBe(true);
+    expect(begun.data.runId).toEqual(expect.any(String));
+    const finished = await send({ type: "finishDredgeRun", runId: begun.data.runId, outcome: "cancel" }) as { ok: boolean; data: { activeRunId?: string } };
+    expect(finished.ok).toBe(true);
+    expect(finished.data.activeRunId).toBeUndefined();
+  });
+
+  it("stops a hanging standalone activity immediately and never commits its late result", async () => {
+    let release!: (response: Response) => void;
+    const request = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>((resolve) => { release = resolve; }));
+    vi.stubGlobal("fetch", request);
+    const initialState = { ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() }),
+      laoFindsStartedAt: "2026-01-01T00:00:00.000Z", settings: { ...defaultAppState.settings, timedActivityRefreshEnabled: true } };
+    const { send, localStorage } = await setupWorker({ initialState });
+    const refresh = send({ type: "refreshFriendActivity", scope: { kind: "all" } });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const before = await send({ type: "getSiteDataProgress" }) as { ok: true; data: { taskId: string } };
+    expect(before).toMatchObject({ data: { completed: 0, currentLabel: expect.stringContaining("neo"), requestStartedAt: expect.any(String) } });
+    const stopped = await send({ type: "stopActivityRefresh", taskId: before.data.taskId });
+    expect(stopped).toMatchObject({ ok: true, data: { stopped: true, state: { settings: { timedActivityRefreshEnabled: false }, laoFindsStartedAt: initialState.laoFindsStartedAt }, progress: { status: "cancelled" } } });
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(await refresh).toMatchObject({ ok: false, reason: "cancelled" });
+    release(new Response(JSON.stringify({ user_actions: [] }), { status: 200 }));
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(localStorage.dump().linuxdoFriendsState).toMatchObject({ laoFindsStartedAt: initialState.laoFindsStartedAt, activity: {}, laoFindsItems: {} });
+    expect(await send({ type: "stopActivityRefresh", taskId: before.data.taskId })).toMatchObject({ ok: true, data: { stopped: true } });
+  });
+
+  it("stops scope gaps without rules and ignores old stop or completion after a new round", async () => {
+    const base = addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() });
+    const { send } = await setupWorker({ initialState: { ...base, settings: { ...base.settings, timedActivityRefreshEnabled: true, timedActivityRefreshScopeMode: "all" } } });
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "stop-panel" });
+    const first = await send({ type: "beginDredgeRun", surfaceId: "stop-panel", trigger: "manual" }) as { ok: true; data: { runId: string; startedAt: string } };
+    expect(await send({ type: "stopActivityRefresh", runId: first.data.runId })).toMatchObject({ ok: true, data: { stopped: true, session: { pendingDue: false }, state: { settings: { timedActivityRefreshEnabled: false } } } });
+    const second = await send({ type: "beginDredgeRun", surfaceId: "stop-panel", trigger: "manual" }) as { ok: true; data: { runId: string } };
+    expect(second.ok).toBe(true);
+    expect(await send({ type: "stopActivityRefresh", runId: first.data.runId })).toMatchObject({ ok: true, data: { stopped: false, session: { activeRunId: second.data.runId } } });
+    expect(await send({ type: "completeRuleDerivedLaoFindsDredge", runId: first.data.runId, startedAt: first.data.startedAt, scopes: [{ kind: "all" }], trigger: "manual" })).toMatchObject({ ok: false });
+    expect(await send({ type: "finishDredgeRun", runId: first.data.runId, outcome: "success" })).toMatchObject({ ok: true, data: { activeRunId: second.data.runId } });
+  });
+
+  it("bounds an unresponsive page request and sends its cancellation without trying another tab", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>challenge</html>", { status: 403, headers: { "cf-mitigated": "challenge" } })));
+    const { send, tabs } = await setupWorker({ initialState: addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() }), tabs: {
+      query: vi.fn(async () => [{ id: 1 }, { id: 2 }]),
+      sendMessage: vi.fn((_tabId: number, message: { type: string }) => message.type === "linuxdoFriends.extractActivity" ? new Promise(() => undefined) : Promise.resolve({ ok: true }))
+    } });
+    const refresh = send({ type: "refreshFriendActivity", scope: { kind: "reply" } });
+    await vi.waitFor(() => expect(tabs.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({ type: "linuxdoFriends.extractActivity" })));
+    await vi.advanceTimersByTimeAsync(35_001);
+    expect(await refresh).toMatchObject({ ok: true, data: { lastSync: { ok: false, reason: "timeout", source: "existing_tab", message: expect.stringContaining("35 秒") } } });
+    expect(tabs.sendMessage).toHaveBeenCalledWith(1, expect.objectContaining({ type: "linuxdoFriends.cancelActivityRequest", requestId: expect.any(String) }));
+    expect(tabs.sendMessage.mock.calls.filter((call) => call[0] === 2)).toEqual([]);
+    expect(await send({ type: "getSiteDataProgress" })).toMatchObject({ data: { status: "error", completed: 0 } });
+  });
+
+  it("warns when an old page rejects cancellation without delaying stop or replacing newer progress", async () => {
+    let rejectCancel!: (reason: Error) => void;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } })));
+    const { send, runtime, tabs } = await setupWorker({ initialState: addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: new Date().toISOString() }), tabs: {
+      query: vi.fn(async () => [{ id: 1 }]),
+      sendMessage: vi.fn((_tabId: number, message: { type: string }) => message.type === "linuxdoFriends.cancelActivityRequest"
+        ? new Promise((_resolve, reject) => { rejectCancel = reject; })
+        : new Promise(() => undefined))
+    } });
+    for (const late of [false, true]) {
+      const refresh = send({ type: "refreshFriendActivity", scope: { kind: "reply" } });
+      await vi.waitFor(() => expect(tabs.sendMessage.mock.calls.filter((call) => call[1].type === "linuxdoFriends.extractActivity")).toHaveLength(late ? 2 : 1));
+      const progress = await send({ type: "getSiteDataProgress" }) as { ok: true; data: { taskId: string } };
+      expect(await send({ type: "stopActivityRefresh", taskId: progress.data.taskId })).toMatchObject({ ok: true, data: { stopped: true } });
+      expect(await refresh).toMatchObject({ ok: false, reason: "cancelled" });
+      if (late) {
+        vi.mocked(fetch).mockResolvedValueOnce(profileResponse("Neo", "Neo"));
+        await send({ type: "refreshFriendProfiles" });
+      }
+      rejectCancel(new Error("Unknown message"));
+      if (late) {
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        expect(await send({ type: "getSiteDataProgress" })).toMatchObject({ data: { taskType: "profiles", status: "success" } });
+        expect((await send({ type: "getSiteDataProgress" }) as { data: { cancellationWarning?: string } }).data.cancellationWarning).toBeUndefined();
+      } else {
+        await vi.waitFor(() => expect(runtime.sendMessage).toHaveBeenCalledWith({ type: "linuxdoFriends.siteDataProgress", progress: expect.objectContaining({ taskId: progress.data.taskId, status: "cancelled", error: "已停止打捞，自动捞料已关闭", cancellationWarning: expect.stringContaining("刷新 linux.do 页面") }) }));
+      }
+    }
+  });
+
+  it("bounds notification delivery without rolling back already committed collection", async () => {
+    vi.useFakeTimers();
+    const state = laoFindsNotificationState({ laoFindsBrowserNotificationsEnabled: true });
+    const { send, notifications, localStorage } = await setupWorker({ initialState: state });
+    notifications.create.mockImplementation(() => new Promise(() => undefined));
+    const completing = send({ type: "completeRuleDerivedLaoFindsDredge", startedAt: "2026-06-28T00:00:00.000Z", scopes: [{ kind: "topic", usernames: ["neo"] }], trigger: "timed" });
+    await vi.waitFor(() => expect(notifications.create).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(await completing).toMatchObject({ ok: true, data: { laoFindsStartedAt: "2026-06-28T00:00:00.000Z" } });
+    expect(localStorage.dump().linuxdoFriendsState).toMatchObject({ laoFindsItems: state.laoFindsItems });
+  });
+
+  it("stops notification delivery while preserving collection and the original start", async () => {
+    let requestSignal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => {
+      requestSignal = init?.signal ?? undefined;
+      return new Promise(() => undefined);
+    }));
+    const state = laoFindsNotificationState({ timedActivityRefreshEnabled: true, laoFindsTelegramNotificationsEnabled: true, telegramBotToken: "test-token", telegramChatId: "test-chat" });
+    state.laoFindsItems["topic:neo:1"].collectedAt = "2099-01-01T00:00:00.000Z";
+    const { send, localStorage } = await setupWorker({ initialState: state });
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "notifications-panel" });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "notifications-panel", trigger: "timed" }) as { ok: true; data: { runId: string; startedAt: string } };
+    const completing = send({ type: "completeRuleDerivedLaoFindsDredge", runId: begun.data.runId, startedAt: begun.data.startedAt, scopes: [{ kind: "topic", usernames: ["neo"] }], trigger: "timed" });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(await send({ type: "stopActivityRefresh", runId: begun.data.runId })).toMatchObject({ ok: true, data: { stopped: true, state: { settings: { timedActivityRefreshEnabled: false } } } });
+    expect(requestSignal?.aborted).toBe(true);
+    expect(await completing).toMatchObject({ ok: true, data: { settings: { timedActivityRefreshEnabled: false }, laoFindsStartedAt: state.laoFindsStartedAt } });
+    expect(localStorage.dump().linuxdoFriendsState).toMatchObject({ laoFindsItems: state.laoFindsItems, laoFindsStartedAt: state.laoFindsStartedAt });
+  });
+
+  it("keeps committed scopes when stopping a later scope and does not advance the start", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ user_actions: [{ id: 10, action_type: 4, acting_username: "neo", created_at: "2026-06-29T00:00:00.000Z", title: "Saved topic", topic_id: 10, post_number: 1 }] }), { status: 200 }))
+      .mockImplementationOnce(() => new Promise(() => undefined)));
+    const state = laoFindsNotificationState({ timedActivityRefreshEnabled: true, timedActivityRefreshScopeMode: "all" });
+    const { send, localStorage } = await setupWorker({ initialState: state });
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "scopes-panel" });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "scopes-panel", trigger: "timed" }) as { ok: true; data: { runId: string } };
+    expect(await send({ type: "refreshFriendActivity", scope: { kind: "topic" }, trigger: "timed", timedRunId: begun.data.runId })).toMatchObject({ ok: true });
+    const committed = localStorage.dump().linuxdoFriendsState as AppState;
+    expect(committed.activity.neo.items).toHaveLength(1);
+    const pending = send({ type: "refreshFriendActivity", scope: { kind: "reply" }, trigger: "timed", timedRunId: begun.data.runId });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(await send({ type: "stopActivityRefresh", runId: begun.data.runId })).toMatchObject({ ok: true, data: { stopped: true } });
+    expect(await pending).toMatchObject({ ok: false, reason: "cancelled" });
+    expect(localStorage.dump().linuxdoFriendsState).toMatchObject({ activity: committed.activity, laoFindsItems: committed.laoFindsItems, laoFindsStartedAt: state.laoFindsStartedAt });
+  });
+
   it("retires a matching timed activity task when timed refresh is disabled", async () => {
     let releaseFetch: (response: Response) => void = () => undefined;
     const pendingFetch = new Promise<Response>((resolve) => {
@@ -897,7 +1361,8 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       settings: {
         ...defaultAppState.settings,
-        timedActivityRefreshEnabled: true
+        timedActivityRefreshEnabled: true,
+        timedActivityRefreshScopeMode: "all"
       }
     };
     const { send, runtime, sessionStorage } = await setupWorker({
@@ -911,8 +1376,13 @@ describe("message contracts", () => {
       }
     });
 
-    const timedRefresh = send({ type: "refreshFriendActivity", scope: { kind: "boost", usernames: ["neo"] }, trigger: "timed", timedRunId: "timed-run-1" });
-    await Promise.resolve();
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "test-panel" });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "test-panel", trigger: "timed" }) as { ok: true; data: { runId: string } };
+    expect(begun.ok).toBe(true);
+    const timedRunId = begun.data.runId;
+
+    const timedRefresh = send({ type: "refreshFriendActivity", scope: { kind: "boost", usernames: ["neo"] }, trigger: "timed", timedRunId });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     await send({ type: "updateSettings", settings: { timedActivityRefreshEnabled: false } });
     const progressAfterDisable = await send({ type: "getSiteDataProgress" });
     releaseFetch(new Response(JSON.stringify({ boosts: [] }), { status: 200 }));
@@ -922,19 +1392,19 @@ describe("message contracts", () => {
       ok: true,
       data: {
         taskType: "activity",
-        status: "error",
+        status: "cancelled",
         trigger: "timed",
-        timedRunId: "timed-run-1",
+        timedRunId,
         retiredReason: "timed_disabled",
-        error: "自动捞料已关闭，本次打捞已停止。"
+        error: "已停止打捞，自动捞料已关闭"
       }
     });
     expect(sessionStorage.dump()).toMatchObject({
-      [SITE_DATA_PROGRESS_STORAGE_KEY]: expect.objectContaining({ status: "error", retiredReason: "timed_disabled", timedRunId: "timed-run-1" })
+      [SITE_DATA_PROGRESS_STORAGE_KEY]: expect.objectContaining({ status: "cancelled", retiredReason: "timed_disabled", timedRunId })
     });
     expect(runtime.sendMessage).toHaveBeenCalledWith({
       type: "linuxdoFriends.siteDataProgress",
-      progress: expect.objectContaining({ status: "error", retiredReason: "timed_disabled", timedRunId: "timed-run-1" })
+      progress: expect.objectContaining({ status: "cancelled", retiredReason: "timed_disabled", timedRunId })
     });
   });
 
@@ -948,7 +1418,8 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       settings: {
         ...defaultAppState.settings,
-        timedActivityRefreshEnabled: true
+        timedActivityRefreshEnabled: true,
+        timedActivityRefreshScopeMode: "all"
       }
     };
     const { send, sessionStorage } = await setupWorker({
@@ -962,8 +1433,13 @@ describe("message contracts", () => {
       }
     });
 
-    const timedRefresh = send({ type: "refreshFriendActivity", scope: { kind: "boost", usernames: ["neo"] }, trigger: "timed", timedRunId: "timed-run-1" });
-    await Promise.resolve();
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "test-panel" });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "test-panel", trigger: "timed" }) as { ok: true; data: { runId: string } };
+    expect(begun.ok).toBe(true);
+    const timedRunId = begun.data.runId;
+
+    const timedRefresh = send({ type: "refreshFriendActivity", scope: { kind: "boost", usernames: ["neo"] }, trigger: "timed", timedRunId });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     await send({ type: "updateSettings", settings: { timedActivityRefreshEnabled: false } });
     const manualRefresh = await send({ type: "refreshFriendProfiles" });
     releaseTimedFetch(new Response(JSON.stringify({ boosts: [] }), { status: 200 }));
@@ -1183,19 +1659,45 @@ describe("message contracts", () => {
     expect(sidePanel.open).toHaveBeenCalledWith({ tabId: 123 });
   });
 
-  it("opens the side panel for the active tab when sender tab is unavailable", async () => {
-    const { send, sidePanel, tabs } = await setupWorker({
-      tabs: {
-        query: vi.fn(async () => [{ id: 456, windowId: 9 } as chrome.tabs.Tab]),
-        sendMessage: vi.fn()
-      }
+  it("opens the side panel synchronously without waiting for startup migration", async () => {
+    let releaseRead!: () => void;
+    const heldRead = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const { send, sidePanel } = await setupWorker({ configureLocalStorage(storage) {
+      const originalGet = storage.get.bind(storage);
+      vi.spyOn(storage, "get").mockImplementation(async (key) => {
+        if (key === "linuxdoFriendsState") await heldRead;
+        return originalGet(key);
+      });
+    } });
+    const response = send({ type: "openSidePanel" }, { tab: { id: 123 } as chrome.tabs.Tab });
+    try {
+      expect(sidePanel.open).toHaveBeenCalledWith({ tabId: 123 });
+    } finally { releaseRead(); }
+    expect(await response).toMatchObject({ ok: true });
+  });
+
+  it("opens the side panel despite failed migration and uses the sender window without tab lookup", async () => {
+    const { send, sidePanel, tabs } = await setupWorker({ initialState: { ...defaultAppState, dredgeRules: [{ schemaVersion: 99 }] } });
+    const response = send({ type: "openSidePanel" }, { tab: { windowId: 7 } as chrome.tabs.Tab });
+    expect(sidePanel.open).toHaveBeenCalledWith({ windowId: 7 });
+    expect(await response).toMatchObject({ ok: true });
+    expect(tabs.query).not.toHaveBeenCalled();
+  });
+
+  it("does not query a side panel target when no sender tab or window exists", async () => {
+    const { send, sidePanel, tabs } = await setupWorker();
+    expect(await send({ type: "openSidePanel" })).toMatchObject({ ok: false, error: expect.stringContaining("工具栏") });
+    expect(tabs.query).not.toHaveBeenCalled();
+    expect(sidePanel.open).not.toHaveBeenCalled();
+  });
+
+  it("translates side panel user gesture errors into an actionable message", async () => {
+    const { send, sidePanel } = await setupWorker();
+    sidePanel.open.mockRejectedValueOnce(new Error("`sidePanel.open()` may only be called in response to a user gesture."));
+    expect(await send({ type: "openSidePanel" }, { tab: { id: 123 } as chrome.tabs.Tab })).toMatchObject({
+      ok: false,
+      error: "浏览器未收到有效的点击操作，请再次点击打开侧栏，或使用浏览器工具栏中的佬朋友按钮。"
     });
-
-    const response = await send({ type: "openSidePanel" });
-
-    expect(response).toMatchObject({ ok: true });
-    expect(tabs.query).toHaveBeenCalledWith({ active: true, currentWindow: true });
-    expect(sidePanel.open).toHaveBeenCalledWith({ tabId: 456 });
   });
 
   it("opens the Firefox sidebar from the browser action and reports a rejected page launcher", async () => {
@@ -1430,6 +1932,86 @@ describe("message contracts", () => {
     const { localStorage } = await setupWorker();
 
     expect(localStorage.setAccessLevel).toHaveBeenCalledWith({ accessLevel: "TRUSTED_CONTEXTS" });
+  });
+
+  it("broadcasts only emoji directory and image progress changes to all linux.do pages", async () => {
+    const worker = await setupWorker({ tabs: {
+      query: vi.fn(async () => [
+        { id: 1, url: "https://linux.do/latest" }, { id: 2, url: "https://linux.do/t/topic/1" },
+        { id: 3, url: "https://example.com/" }, { url: "https://linux.do/" }
+      ] as chrome.tabs.Tab[]),
+      sendMessage: vi.fn(async () => undefined)
+    } });
+    const changes = {
+      [EMOJI_CATALOG_STORAGE_KEY]: { newValue: { schemaVersion: 1, entries: [{ name: "hugs", group: "custom" }] } },
+      [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: { ...defaultEmojiImageProgress(), revision: 1, cacheEpoch: 2 } }
+    };
+    await worker.triggerStorageChange({ ...changes, linuxdoFriendsState: { newValue: { private: "app-data" } }, [CLOUD_AUTH_STORAGE_KEY]: { newValue: { token: "secret" } } }, "local");
+    expect(worker.tabs.sendMessage).toHaveBeenCalledTimes(2);
+    for (const id of [1, 2]) expect(worker.tabs.sendMessage).toHaveBeenCalledWith(id, { type: "emojiResourcesChanged", changes });
+    expect(worker.localStorage.setAccessLevel.mock.calls).toEqual([[{ accessLevel: "TRUSTED_CONTEXTS" }]]);
+  });
+
+  it("does not send unrelated local data through the emoji event bridge", async () => {
+    const worker = await setupWorker({ tabs: { query: vi.fn(async () => [{ id: 1, url: "https://linux.do/" } as chrome.tabs.Tab]), sendMessage: vi.fn() } });
+    await worker.triggerStorageChange({ linuxdoFriendsState: { newValue: { token: "private" } }, [CLOUD_AUTH_STORAGE_KEY]: { newValue: "secret" } }, "local");
+    await worker.triggerStorageChange({ [EMOJI_CATALOG_STORAGE_KEY]: { newValue: { schemaVersion: 1, entries: [] } } }, "sync");
+    expect(worker.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a reset behind an earlier emoji event when the first tab query is slow", async () => {
+    const tabs = [{ id: 1, url: "https://linux.do/" } as chrome.tabs.Tab];
+    let releaseQuery!: (tabs: chrome.tabs.Tab[]) => void;
+    const query = vi.fn().mockImplementationOnce(() => new Promise<chrome.tabs.Tab[]>((resolve) => { releaseQuery = resolve; })).mockResolvedValue(tabs);
+    const worker = await setupWorker({ tabs: { query, sendMessage: vi.fn(async () => undefined) } });
+    const oldCatalog = { schemaVersion: 1, entries: [{ name: "hugs", group: "custom", url: "https://linux.do/hugs.png?v=15" }] };
+    const earlier = { [EMOJI_CATALOG_STORAGE_KEY]: { newValue: oldCatalog } };
+    const reset = { [EMOJI_CATALOG_STORAGE_KEY]: { oldValue: oldCatalog }, [EMOJI_IMAGE_PROGRESS_KEY]: { oldValue: defaultEmojiImageProgress() } };
+    await worker.triggerStorageChange(earlier, "local");
+    await worker.triggerStorageChange(reset, "local");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(worker.tabs.sendMessage).not.toHaveBeenCalled();
+    releaseQuery(tabs);
+    await flushAsync();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(worker.tabs.sendMessage.mock.calls).toEqual([
+      [1, { type: "emojiResourcesChanged", changes: earlier }],
+      [1, { type: "emojiResourcesChanged", changes: reset }]
+    ]);
+  });
+
+  it("continues ordered emoji broadcasts after a deferred tab query rejects", async () => {
+    let rejectQuery!: (error: Error) => void;
+    const query = vi.fn().mockImplementationOnce(() => new Promise<chrome.tabs.Tab[]>((_resolve, reject) => { rejectQuery = reject; }))
+      .mockResolvedValue([{ id: 1, url: "https://linux.do/" } as chrome.tabs.Tab]);
+    const worker = await setupWorker({ tabs: { query, sendMessage: vi.fn(async () => undefined) } });
+    const earlier = { [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: { ...defaultEmojiImageProgress(), cacheEpoch: 4 } } };
+    const cleared = { [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: { ...defaultEmojiImageProgress(), cacheEpoch: 5, clearedEpoch: 5 } } };
+    await worker.triggerStorageChange(earlier, "local");
+    await worker.triggerStorageChange(cleared, "local");
+    expect(query).toHaveBeenCalledTimes(1);
+    rejectQuery(new Error("browser window closed"));
+    await flushAsync();
+    expect(worker.tabs.sendMessage).toHaveBeenCalledExactlyOnceWith(1, { type: "emojiResourcesChanged", changes: cleared });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards cache-clear and full-reset emoji events without leaking removed private data", async () => {
+    const worker = await setupWorker({ tabs: { query: vi.fn(async () => [{ id: 1, url: "https://linux.do/" } as chrome.tabs.Tab]), sendMessage: vi.fn() } });
+    expect(await worker.send({ type: "clearEmojiImageCache" })).toMatchObject({ ok: true });
+    const cleared = worker.localStorage.dump()[EMOJI_IMAGE_PROGRESS_KEY];
+    await worker.triggerStorageChange({ [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: cleared } }, "local");
+    await flushAsync();
+    expect(worker.tabs.sendMessage).toHaveBeenLastCalledWith(1, { type: "emojiResourcesChanged", changes: { [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: cleared } } });
+    const oldCatalog = worker.localStorage.dump()[EMOJI_CATALOG_STORAGE_KEY];
+    expect(await worker.send({ type: "resetExtension" })).toMatchObject({ ok: true });
+    await worker.triggerStorageChange({ [EMOJI_CATALOG_STORAGE_KEY]: { oldValue: oldCatalog }, [CLOUD_AUTH_STORAGE_KEY]: { oldValue: { token: "removed-secret" } } }, "local");
+    await flushAsync();
+    expect(worker.tabs.sendMessage).toHaveBeenLastCalledWith(1, { type: "emojiResourcesChanged", changes: { [EMOJI_CATALOG_STORAGE_KEY]: { oldValue: oldCatalog } } });
+    const resetProgress = worker.localStorage.dump()[EMOJI_IMAGE_PROGRESS_KEY];
+    await worker.triggerStorageChange({ [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: resetProgress } }, "local");
+    await flushAsync();
+    expect(worker.tabs.sendMessage).toHaveBeenLastCalledWith(1, { type: "emojiResourcesChanged", changes: { [EMOJI_IMAGE_PROGRESS_KEY]: { newValue: resetProgress } } });
   });
 
   it("persists page script status snapshots to session storage on heartbeat", async () => {
@@ -1708,7 +2290,7 @@ describe("message contracts", () => {
     expect(request.method).toBe("PUT");
     expect(request.headers).toEqual({ Accept: "application/json", Authorization: "Bearer secret-token", "Content-Type": "application/json" });
     const body = JSON.parse(String(request.body));
-    expect(body).toMatchObject({ schemaVersion: 1, source: "linuxdo-friends", friends: { neo: { username: "neo" } }, requestStats: { total: 7 } });
+    expect(body).toMatchObject({ schemaVersion: 3, source: "linuxdo-friends", friends: { neo: { username: "neo" } }, requestStats: { total: 7 } });
     expect(body).not.toHaveProperty("currentAccount");
     expect(body).not.toHaveProperty("laoFindsStartedAt");
     expect(body.settings).toMatchObject({
@@ -2077,14 +2659,14 @@ describe("message contracts", () => {
         },
         dredgeRules: [
           {
-            schemaVersion: 2,
+            schemaVersion: 3,
             id: "rule-neil",
             name: "Neil",
             enabled: true,
             mode: "allow",
             usernames: ["neil"],
             kinds: ["topic"],
-            patterns: [],
+            expression: null,
             createdAt: "2026-06-28T00:00:00.000Z",
             updatedAt: "2026-06-28T00:00:00.000Z"
           }
@@ -2370,6 +2952,145 @@ describe("message contracts", () => {
     expect(windows.update).toHaveBeenCalledWith(7, { focused: true });
   });
 
+  it.each(["ready", "challenge"] as const)("probes the top frame and keeps a %s page without reloading", async (status) => {
+    vi.stubGlobal("fetch", vi.fn());
+    const { send, tabs, localStorage } = await setupWorker({ tabs: pageRepairTabs(pageProbe(status)) });
+    await flushAsync();
+    const stateBefore = localStorage.dump().linuxdoFriendsState;
+    const response = await send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    expect(tabs.sendMessage).toHaveBeenCalledWith(123, { type: "linuxdoFriends.getPageStatus" }, { frameId: 0 });
+    expect(tabs.reload).not.toHaveBeenCalled();
+    expect(response).toMatchObject({ ok: true, data: { message: status === "ready" ? "页面已连接。" : "页面需要浏览器验证，请在当前页面完成后重试。" } });
+    expect(await send({ type: "getPageScriptStatus" })).toMatchObject({ ok: true, data: { status: status === "ready" ? "connected" : "challenge" } });
+    expect(localStorage.dump().linuxdoFriendsState).toEqual(stateBefore);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { ok: true, page: { status: "ready" } }, pageProbe("ready", "https://example.com/")])("reloads once for an invalid page probe response %j", async (response) => {
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(response) });
+    expect(await send({ type: "repairLinuxDoPageScript", tabId: 123 })).toMatchObject({ ok: true, data: { message: "已刷新 linux.do 页面。" } });
+    expect(tabs.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads once when no content script receiver exists", async () => {
+    const mockTabs = pageRepairTabs();
+    mockTabs.sendMessage.mockRejectedValue(new Error("Receiving end does not exist"));
+    const { send, tabs } = await setupWorker({ tabs: mockTabs });
+    expect(await send({ type: "repairLinuxDoPageScript", tabId: 123 })).toMatchObject({ ok: true });
+    expect(tabs.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("times out a probe after two seconds, coalesces repairs and ignores late replies", async () => {
+    let resolveProbe!: (value: unknown) => void;
+    const pendingProbe = new Promise((resolve) => { resolveProbe = resolve; });
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(pendingProbe) });
+    await flushAsync();
+    vi.useFakeTimers();
+    const first = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    const second = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tabs.sendMessage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(tabs.reload).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await first).toEqual(await second);
+    expect(tabs.reload).toHaveBeenCalledTimes(1);
+    resolveProbe(pageProbe("ready"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await send({ type: "getPageScriptStatus" })).toMatchObject({ ok: true, data: { status: "missing" } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not reload or accept a probe after navigation to another page", async () => {
+    let resolveProbe!: (value: unknown) => void;
+    const pendingProbe = new Promise((resolve) => { resolveProbe = resolve; });
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(pendingProbe) });
+    const response = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    await flushAsync();
+    tabs.get.mockResolvedValue({ id: 123, url: "https://example.com/" });
+    resolveProbe(pageProbe("ready"));
+    expect(await response).toMatchObject({ ok: false, error: expect.stringContaining("变化") });
+    expect(tabs.reload).not.toHaveBeenCalled();
+    expect(await send({ type: "getPageScriptStatus" })).toMatchObject({ ok: true, data: { status: "missing" } });
+  });
+
+  it("does not accept a probe after same-URL document navigation", async () => {
+    let resolveProbe!: (value: unknown) => void;
+    const pendingProbe = new Promise((resolve) => { resolveProbe = resolve; });
+    const { send, tabs, triggerTabUpdate } = await setupWorker({ tabs: pageRepairTabs(pendingProbe) });
+    const response = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    await flushAsync();
+    triggerTabUpdate(123, { status: "loading" });
+    resolveProbe(pageProbe("ready"));
+    expect(await response).toMatchObject({ ok: false, error: expect.stringContaining("变化") });
+    expect(tabs.reload).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh a tab closed during its probe", async () => {
+    let resolveProbe!: (value: unknown) => void;
+    const pendingProbe = new Promise((resolve) => { resolveProbe = resolve; });
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(pendingProbe) });
+    const response = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    await flushAsync();
+    tabs.get.mockRejectedValue(new Error("No tab with id"));
+    resolveProbe(undefined);
+    expect(await response).toMatchObject({ ok: false, error: expect.stringContaining("关闭") });
+    expect(tabs.reload).not.toHaveBeenCalled();
+  });
+
+  it("prefers a newer ready heartbeat over a delayed challenged probe", async () => {
+    let resolveProbe!: (value: unknown) => void;
+    const pendingProbe = new Promise((resolve) => { resolveProbe = resolve; });
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(pendingProbe) });
+    const response = send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    await flushAsync();
+    await send({ type: "linuxdoFriends.pageHeartbeat", ...pageProbe("ready").page }, { tab: { id: 123, url: "https://linux.do/latest" } as chrome.tabs.Tab });
+    resolveProbe(pageProbe("challenge"));
+    expect(await response).toMatchObject({ ok: true, data: { message: "页面已连接。" } });
+    expect(await send({ type: "getPageScriptStatus" })).toMatchObject({ ok: true, data: { status: "connected" } });
+    expect(tabs.reload).not.toHaveBeenCalled();
+  });
+
+  it("reports reload failure without claiming to have refreshed", async () => {
+    const mockTabs = pageRepairTabs();
+    mockTabs.reload.mockRejectedValueOnce(new Error("reload blocked"));
+    const { send } = await setupWorker({ tabs: mockTabs });
+    expect(await send({ type: "repairLinuxDoPageScript", tabId: 123 })).toMatchObject({ ok: false, error: "已切换到 linux.do 页面，但刷新失败，请手动刷新页面后重试。" });
+  });
+
+  it("prefers the active linux.do tab over an older heartbeat during repair", async () => {
+    const mockTabs = pageRepairTabs(pageProbe("ready"));
+    mockTabs.query.mockImplementation(async (query) => query?.active ? [{ id: 123, windowId: 7, active: true, url: "https://linux.do/latest" }] : [{ id: 456, windowId: 7, active: false, url: "https://linux.do/latest" }]);
+    const { send, tabs } = await setupWorker({ tabs: mockTabs });
+    await send({ type: "linuxdoFriends.pageHeartbeat", ...pageProbe("challenge").page }, { tab: { id: 456, url: "https://linux.do/latest" } as chrome.tabs.Tab });
+    await send({ type: "repairLinuxDoPageScript" });
+    expect(tabs.sendMessage).toHaveBeenCalledWith(123, { type: "linuxdoFriends.getPageStatus" }, { frameId: 0 });
+  });
+
+  it("keeps one emoji page recovery available after a successful read-only probe", async () => {
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs(pageProbe("ready")), initialEmojiCatalog: {
+      schemaVersion: 1, entries: [], waitingForPage: true, lastAttemptAt: new Date().toISOString(), nextRetryAt: new Date(Date.now() + 86400000).toISOString()
+    } });
+    await send({ type: "repairLinuxDoPageScript", tabId: 123 });
+    expect(tabs.sendMessage).not.toHaveBeenCalledWith(123, { type: "linuxdoFriends.extractEmojis" });
+    tabs.sendMessage.mockImplementation(async (_tabId, command) => command.type === "linuxdoFriends.extractEmojis" ? { ok: true, catalog: { custom: [] } } : pageProbe("ready"));
+    const heartbeat = { type: "linuxdoFriends.pageHeartbeat", ...pageProbe("ready").page };
+    const sender = { tab: { id: 123, url: "https://linux.do/latest" } as chrome.tabs.Tab };
+    await send(heartbeat, sender);
+    await send(heartbeat, sender);
+    await flushAsync();
+    expect(tabs.sendMessage.mock.calls.filter(([, command]) => command.type === "linuxdoFriends.extractEmojis")).toHaveLength(1);
+  });
+
+  it("opens or activates linux.do without inventing a challenge diagnosis", async () => {
+    const { send, tabs } = await setupWorker({ tabs: pageRepairTabs() });
+    expect(await send({ type: "openLinuxDoHome" })).toMatchObject({ ok: true, data: { message: "已切换到 linux.do 页面。" } });
+    expect(tabs.sendMessage).not.toHaveBeenCalled();
+    tabs.query.mockResolvedValue([]);
+    tabs.create.mockResolvedValue({ id: 999 });
+    expect(await send({ type: "openLinuxDoHome" })).toMatchObject({ ok: true, data: { message: "已打开 linux.do 首页。" } });
+  });
+
   it("activates a chosen linux.do tab without reloading it", async () => {
     const { send, tabs, windows } = await setupWorker({
       tabs: {
@@ -2486,6 +3207,34 @@ describe("message contracts", () => {
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, { type: "linuxdoFriends.extractProfile", username: "neil" });
   });
 
+  it("keeps profile progress available when broadcasting rejects because all extension pages are closed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => profileResponse("Neil", "Neo")));
+    const state = addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-27T00:00:00.000Z" });
+    const { send, runtime, sessionStorage } = await setupWorker({ initialState: state });
+    runtime.sendMessage.mockRejectedValue(new Error("Could not establish connection. Receiving end does not exist."));
+
+    const response = await send({ type: "refreshFriendProfiles" });
+    await flushAsync();
+
+    expect(response).toMatchObject({ ok: true, data: { friendProfiles: { neil: { name: "Neo" } } } });
+    expect(runtime.sendMessage).toHaveBeenCalledWith({ type: "linuxdoFriends.siteDataProgress", progress: expect.objectContaining({ status: "success" }) });
+    expect(sessionStorage.dump()[SITE_DATA_PROGRESS_STORAGE_KEY]).toMatchObject({ taskType: "profiles", status: "success", completed: 1 });
+    expect(await send({ type: "getSiteDataProgress" })).toMatchObject({ ok: true, data: { taskType: "profiles", status: "success", completed: 1 } });
+  });
+
+  it("keeps page status available when broadcasting rejects because all extension pages are closed", async () => {
+    const { send, runtime, sessionStorage } = await setupWorker();
+    runtime.sendMessage.mockRejectedValue(new Error("Could not establish connection. Receiving end does not exist."));
+    const sender = { tab: { id: 777, windowId: 9, url: "https://linux.do/latest", active: true } as chrome.tabs.Tab };
+
+    await send({ type: "linuxdoFriends.pageHeartbeat", url: "https://linux.do/latest", title: "LINUX DO", status: "ready", hasLauncher: true }, sender);
+    await flushAsync();
+
+    expect(runtime.sendMessage).toHaveBeenCalledWith({ type: "linuxdoFriends.pageScriptStatus", status: expect.objectContaining({ status: "connected", selectedTabId: 777 }) });
+    expect(sessionStorage.dump()[PAGE_SCRIPT_STATUS_STORAGE_KEY]).toMatchObject({ status: "connected", selectedTabId: 777 });
+    expect(await send({ type: "getPageScriptStatus" })).toMatchObject({ ok: true, data: { status: "connected", connectedCount: 1, selectedTabId: 777 } });
+  });
+
   it("exposes profile refresh progress with a profiles task type", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => profileResponse("Neil", "Neo")));
     const state = addFriendFromProfile(defaultAppState, { username: "neil", refreshedAt: "2026-06-27T00:00:00.000Z" });
@@ -2520,18 +3269,13 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "misaka7369", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       laoFindsStartedAt: "2026-06-26T00:00:00.000Z",
       dredgeRules: [
-        {
-          schemaVersion: 2,
+        dredgeRuleFixture({
           id: "rule-activity",
           name: "动态",
-          enabled: true,
-          mode: "allow",
-          usernames: ["misaka7369"],
-          kinds: ["reply"],
-          patterns: ["动态"],
-          createdAt: "2026-06-28T00:00:00.000Z",
-          updatedAt: "2026-06-28T00:00:00.000Z"
-        }
+          username: "misaka7369",
+          kind: "reply",
+          expression: normalizeDredgeRule({ schemaVersion: 2, mode: "allow", kinds: ["reply"], patterns: ["动态"] }).cases[0].expression
+        })
       ]
     };
     const { send, tabs } = await setupWorker({
@@ -2607,26 +3351,31 @@ describe("message contracts", () => {
     expect(tabs.sendMessage).toHaveBeenCalledTimes(5);
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, {
       type: "linuxdoFriends.extractActivity",
+      requestId: expect.any(String),
       username: "misaka7369",
       step: { kind: "topic", path: "/user_actions.json?offset=0&username=misaka7369&filter=4" }
     });
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, {
       type: "linuxdoFriends.extractActivity",
+      requestId: expect.any(String),
       username: "misaka7369",
       step: { kind: "reply", path: "/user_actions.json?offset=0&username=misaka7369&filter=5" }
     });
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, {
       type: "linuxdoFriends.extractActivity",
+      requestId: expect.any(String),
       username: "misaka7369",
       step: { kind: "boost", path: "/discourse-boosts/users/misaka7369/boosts-given.json" }
     });
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, {
       type: "linuxdoFriends.extractActivity",
+      requestId: expect.any(String),
       username: "misaka7369",
       step: { kind: "reaction", path: "/discourse-reactions/posts/reactions.json?username=misaka7369" }
     });
     expect(tabs.sendMessage).toHaveBeenCalledWith(456, {
       type: "linuxdoFriends.extractActivity",
+      requestId: expect.any(String),
       username: "misaka7369",
       step: { kind: "like", path: "/user_actions.json?offset=0&username=misaka7369&filter=1" }
     });
@@ -2706,18 +3455,7 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "misaka7369", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       laoFindsStartedAt: "2026-06-27T00:00:00.000Z",
       dredgeRules: [
-        {
-          schemaVersion: 2,
-          id: "rule-boost",
-          name: "Boost",
-          enabled: true,
-          mode: "allow",
-          usernames: ["misaka7369"],
-          kinds: ["boost"],
-          patterns: [],
-          createdAt: "2026-06-28T00:00:00.000Z",
-          updatedAt: "2026-06-28T00:00:00.000Z"
-        }
+        dredgeRuleFixture({ id: "rule-boost", name: "Boost", username: "misaka7369", kind: "boost" })
       ]
     };
     const { send, runtime, sessionStorage } = await setupWorker({ initialState: state });
@@ -2754,27 +3492,21 @@ describe("message contracts", () => {
       ...addFriendFromProfile(defaultAppState, { username: "neo", refreshedAt: "2026-06-28T00:00:00.000Z" }),
       laoFindsStartedAt: "2026-06-27T00:00:00.000Z",
       dredgeRules: [
-        {
-          schemaVersion: 2,
-          id: "rule-topic",
-          name: "Topic",
-          enabled: true,
-          mode: "allow",
-          usernames: ["neo"],
-          kinds: ["topic"],
-          patterns: [],
-          createdAt: "2026-06-28T00:00:00.000Z",
-          updatedAt: "2026-06-28T00:00:00.000Z"
-        }
+        dredgeRuleFixture({ id: "rule-topic", name: "Topic", username: "neo", kind: "topic" })
       ]
     };
     const { send, runtime, sessionStorage } = await setupWorker({ initialState: state });
+
+    await send({ type: "timedActivitySession", operation: "register", surfaceId: "test-panel" });
+    const begun = await send({ type: "beginDredgeRun", surfaceId: "test-panel", trigger: "manual" }) as { ok: true; data: { runId: string } };
+    expect(begun.ok).toBe(true);
+    const timedRunId = begun.data.runId;
 
     const response = await send({
       type: "refreshFriendActivity",
       scope: { kind: "topic", usernames: ["neo"] },
       trigger: "manual",
-      timedRunId: "timed-activity:manual-run"
+      timedRunId
     });
 
     expect(response).toMatchObject({ ok: true, data: { lastSync: { ok: true, source: "direct_fetch" } } });
@@ -2784,7 +3516,7 @@ describe("message contracts", () => {
         taskType: "activity",
         status: "running",
         trigger: "manual",
-        timedRunId: "timed-activity:manual-run"
+        timedRunId
       })
     });
     expect(sessionStorage.dump()).toMatchObject({
@@ -2792,7 +3524,7 @@ describe("message contracts", () => {
         taskType: "activity",
         status: "success",
         trigger: "manual",
-        timedRunId: "timed-activity:manual-run"
+        timedRunId
       })
     });
   });
@@ -2969,7 +3701,7 @@ describe("message contracts", () => {
     const { send, localStorage, sessionStorage } = await setupWorker({ initialState: oldState });
 
     const refresh = send({ type: "refreshFriendProfiles" });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     const imported = await send({ type: "importConfig", json: importJson });
     resolveFetch(profileResponse("Old", "Old"));
     const refreshResult = await refresh;
@@ -3061,7 +3793,7 @@ describe("message contracts", () => {
     const { send } = await setupWorker({ initialState: oldState });
 
     const staleRefresh = send({ type: "refreshFriendProfiles" });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     await send({ type: "importConfig", json: importJson });
     const progressAfterImport = await send({ type: "getSiteDataProgress" });
     const newRefresh = await send({ type: "refreshFriendProfiles" });
@@ -3263,7 +3995,7 @@ describe("message contracts", () => {
     expect(response).toMatchObject({
       ok: true,
       data: {
-        schemaVersion: 1,
+        schemaVersion: 3,
         source: "linuxdo-friends",
         friends: { neil: { username: "neil" } },
         settings: {
@@ -3456,18 +4188,18 @@ function laoFindsNotificationState(settings: Partial<AppState["settings"]> = {})
     settings: { ...state.settings, ...settings },
     laoFindsStartedAt: "2026-06-27T00:00:00.000Z",
     dredgeRules: [
-      {
-        schemaVersion: 2,
+      normalizeDredgeRule({
+        schemaVersion: 3,
         id: "rule-topic",
         name: "Topic",
         enabled: true,
         mode: "allow",
         usernames: ["neo"],
         kinds: ["topic"],
-        patterns: [],
+        expression: null,
         createdAt: "2026-06-28T00:00:00.000Z",
         updatedAt: "2026-06-28T00:00:00.000Z"
-      }
+      })
     ],
     laoFindsItems: {
       "topic:neo:1": {
@@ -3488,6 +4220,22 @@ function laoFindsNotificationState(settings: Partial<AppState["settings"]> = {})
   };
 }
 
+function pageProbe(status: "ready" | "challenge", url = "https://linux.do/latest") {
+  return { ok: true, page: { status, url, title: "LINUX DO", hasLauncher: true } };
+}
+
+function pageRepairTabs(response?: unknown) {
+  const tab = { id: 123, windowId: 7, url: "https://linux.do/latest", active: true };
+  return {
+    query: vi.fn(async (_query?: chrome.tabs.QueryInfo) => [tab]),
+    sendMessage: vi.fn(async (_tabId?: number, _command?: { type: string }) => response),
+    get: vi.fn(async () => tab),
+    update: vi.fn(async () => tab),
+    reload: vi.fn(async () => undefined),
+    create: vi.fn(async () => ({ id: 999 }))
+  };
+}
+
 type MockTabs = {
   query: ReturnType<typeof vi.fn>;
   sendMessage: ReturnType<typeof vi.fn>;
@@ -3501,6 +4249,8 @@ async function setupWorker(
   overrides: {
     tabs?: MockTabs;
     initialState?: unknown;
+    initialEmojiCatalog?: unknown;
+    configureLocalStorage?: (storage: ReturnType<typeof createMockStorage>) => void;
     initialUpdateCheck?: unknown;
     initialSession?: Record<string, unknown>;
     initialCloudAuth?: Record<string, unknown>;
@@ -3511,13 +4261,33 @@ async function setupWorker(
     targetBrowser?: "chrome" | "firefox";
   } = {}
 ) {
+  let imageEpoch = 0;
+  const imageRecords = new Map<string, EmojiImageRecord>();
+  const imageBytes = () => [...imageRecords.values()].reduce((sum, image) => sum + image.byteLength, 0);
+  const imageStore = {
+    getEpoch: vi.fn(async () => imageEpoch),
+    beginBatch: vi.fn(async () => ++imageEpoch),
+    inventory: vi.fn(async () => ({ images: [...imageRecords.values()], bytes: imageBytes(), epoch: imageEpoch })),
+    get: vi.fn(async ({ name, url }: { name: string; url?: string }) => (url ? imageRecords.get(url) : undefined) ?? [...imageRecords.values()].find((image) => image.names.includes(name))),
+    put: vi.fn(async (record: EmojiImageRecord, epoch: number) => {
+      if (epoch !== imageEpoch) return { stored: false, bytes: imageBytes() };
+      imageRecords.set(record.url, record);
+      return { stored: true, bytes: imageBytes() };
+    }),
+    link: vi.fn(async (_url: string, _names: string[], epoch: number) => epoch === imageEpoch),
+    prune: vi.fn(async (_urls: string[], epoch: number) => epoch === imageEpoch),
+    clear: vi.fn(async () => { imageRecords.clear(); return ++imageEpoch; })
+  };
+  vi.doMock("../storage/emojiImageStorage", () => ({ emojiImageStore: imageStore }));
   let listener: ((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean) | null = null;
   const startupListeners: Array<() => void> = [];
   const alarmListeners: Array<(alarm: chrome.alarms.Alarm) => void> = [];
   const notificationClickListeners: Array<(notificationId: string) => void> = [];
   const actionClickListeners: Array<() => void> = [];
+  const tabUpdateListeners: Array<(tabId: number, change: { url?: string; status?: string }) => void> = [];
   const storageChangeListeners: Array<(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void> = [];
   const runtime = {
+    id: "linuxdo-friends",
     sendMessage: vi.fn(),
     openOptionsPage: vi.fn(),
     getURL: vi.fn((path: string) => `chrome-extension://linuxdo-friends/${path}`),
@@ -3533,6 +4303,7 @@ async function setupWorker(
     }
   };
   const tabs = {
+    onUpdated: { addListener: vi.fn((callback) => tabUpdateListeners.push(callback)) },
     query: vi.fn(async () => []),
     sendMessage: vi.fn(),
     get: vi.fn(),
@@ -3578,6 +4349,7 @@ async function setupWorker(
   };
   const localStorage = {
     ...createMockStorage({
+      [EMOJI_CATALOG_STORAGE_KEY]: overrides.initialEmojiCatalog ?? { schemaVersion: 1, entries: [], lastSuccessAt: new Date().toISOString() },
       ...(overrides.initialState ? { linuxdoFriendsState: overrides.initialState } : {}),
       ...(overrides.initialUpdateCheck ? { linuxdoFriendsUpdateCheck: overrides.initialUpdateCheck } : {}),
       ...(overrides.initialCloudAuth ? { [CLOUD_AUTH_STORAGE_KEY]: overrides.initialCloudAuth } : {}),
@@ -3585,6 +4357,7 @@ async function setupWorker(
     }),
     setAccessLevel: vi.fn()
   };
+  overrides.configureLocalStorage?.(localStorage);
   vi.stubGlobal("__TARGET_BROWSER__", overrides.targetBrowser ?? (overrides.firefoxDataPermissions ? "firefox" : "chrome"));
   vi.stubGlobal("chrome", {
     runtime: {
@@ -3619,6 +4392,8 @@ async function setupWorker(
   await import("./serviceWorker");
   expect(listener).toBeTruthy();
   return {
+    imageStore,
+    imageRecords,
     runtime,
     localStorage,
     sidePanel,
@@ -3628,6 +4403,9 @@ async function setupWorker(
     alarms,
     notifications,
     sidebarAction,
+    triggerTabUpdate(tabId: number, change: { url?: string; status?: string }) {
+      for (const listener of tabUpdateListeners) listener(tabId, change);
+    },
     triggerActionClick() {
       for (const listener of actionClickListeners) listener();
     },
@@ -3821,4 +4599,30 @@ function configSlotResponse(overrides: Partial<Record<string, unknown>> = {}): R
     }),
     { status: 200, headers: { "Content-Type": "application/json" } }
   );
+}
+
+function dredgeRuleFixture({
+  id,
+  name,
+  username,
+  kind,
+  expression = null
+}: {
+  id: string;
+  name: string;
+  username: Username;
+  kind: ActivityRefreshKind;
+  expression?: DredgeExpression | null;
+}): DredgeRule {
+  return {
+    schemaVersion: 4,
+    id,
+    name,
+    enabled: true,
+    mode: "allow",
+    usernames: [username],
+    cases: [{ id: `${id}:${kind}`, kind, expression }],
+    createdAt: "2026-06-28T00:00:00.000Z",
+    updatedAt: "2026-06-28T00:00:00.000Z"
+  };
 }

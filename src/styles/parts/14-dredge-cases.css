@@ -1,0 +1,35 @@
+.dredge-metadata, .dredge-source-section, .dredge-cases-section { display: grid; gap: 12px; min-width: 0; }
+.dredge-metadata { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.dredge-metadata-actions, .dredge-history { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.dredge-section-heading { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.dredge-section-heading > span, .dredge-draft-hint { font-size: 12px; color: var(--text-muted); margin: 0; }
+.dredge-source-section { border-block: 1px solid var(--border); padding-block: 16px; }
+.dredge-segmented { display: inline-flex; padding: 3px; gap: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-muted); }
+.dredge-segmented > button { border: 0; background: transparent; border-radius: 5px; padding: 6px 12px; font-size: 13px; min-height: 32px; }
+.dredge-segmented > button[aria-pressed="true"], .dredge-segmented > button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.dredge-all-users { justify-self: start; text-align: left; font-size: 12px; }
+.dredge-all-users.active { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); }
+.dredge-user-choice-row { max-height: 164px; overflow-y: auto; padding: 2px; }
+.dredge-user-choice-row > button { display: flex; flex-direction: column; gap: 2px; align-items: start; min-width: 85px; }
+.dredge-user-choice-row small { font-size: 10px; opacity: .78; }
+.dredge-history { gap: 5px; }
+.dredge-history button { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; padding: 5px 8px; }
+.dredge-case { border: 1px solid var(--border); border-radius: 9px; padding: 12px; min-width: 0; background: var(--surface); }
+.dredge-case-heading { display: flex; gap: 7px; align-items: center; min-width: 0; }
+.dredge-case-heading strong { font-size: 14px; }
+.dredge-case .dredge-expression-toolbar { align-items: center; }
+.dredge-menu-trigger { justify-self: start; }
+.dredge-menu-trigger > summary { width: auto; display: flex; gap: 6px; min-height: 34px; padding: 5px 10px; font-size: 12px; border: 1px solid var(--border); color: var(--text-strong); }
+.dredge-case-review { font-size: 12px; color: var(--danger); }
+.dredge-case-review button { font-size: 12px; margin-inline-end: 6px; }
+.dredge-case-summary { display: inline-flex; gap: 4px; align-items: baseline; flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .dredge-metadata { grid-template-columns: minmax(0, 1fr); }
+  .dredge-metadata-actions { justify-content: space-between; }
+  .dredge-case { padding: 9px; }
+  .dredge-case .dredge-expression-toolbar { gap: 8px; }
+}
+
+.dredge-case-add-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dredge-menu-trigger.is-primary > summary { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.dredge-case .expression-toolbar-actions { flex-wrap: nowrap; margin-inline-start: auto; }

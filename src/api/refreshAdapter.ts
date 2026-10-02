@@ -20,6 +20,7 @@ import {
 import { addFriendFromProfile, normalizeUsername, upsertFollowedUser, upsertFriendProfile } from "../domain/friends";
 import { collectLaoFindsItems } from "../domain/laoFinds";
 import { nowIso } from "../shared/time";
+import { activityRequestFailure, runActivityRequest, throwIfActivityRequestAborted } from "../shared/activityRequest";
 import type {
   ActivityItem,
   ActivityRefreshScope,
@@ -38,6 +39,7 @@ import { classifyFetchResponse } from "./responseClassifier";
 type SafeFetchResult = { ok: true; json: unknown } | { ok: false; result: RefreshFailureResult };
 type LoginProbeResult = { ok: true; username: Username } | { ok: false; result: RefreshFailureResult };
 export type ActivityProgressCallback = (step: ActivityRequestStep) => void;
+export type ActivityRefreshOptions = { signal?: AbortSignal; onRequestStart?: ActivityProgressCallback };
 export type ProfileProgressCallback = (username: Username) => void;
 export type LinuxDoRequestAttemptCallback = (family: RequestStatsFamily, url: string) => void;
 type CollectedActivityTarget = {
@@ -59,7 +61,8 @@ export interface RefreshAdapter {
   refreshFriendActivity(
     state: AppState,
     scope?: ActivityRefreshScope,
-    onProgress?: ActivityProgressCallback
+    onProgress?: ActivityProgressCallback,
+    options?: ActivityRefreshOptions
   ): Promise<{ state: AppState; result: RefreshResult }>;
 }
 
@@ -153,50 +156,61 @@ export function createRefreshAdapter(fetchImpl: typeof fetch = fetch, onRequestA
         }
       };
     },
-    async refreshFriendActivity(state, scope, onProgress) {
-      const normalizedScope = normalizeActivityRefreshScope(scope);
-      const targets = planActivityRefreshTargets(state, normalizedScope);
-      if (targets.length === 0) {
-        return {
-          state,
-          result: {
-            ok: true,
-            source: "direct_fetch",
-            message: "当前视奸范围没有可刷新的动态。",
-            refreshedAt: nowIso()
-          }
-        };
-      }
-      const collectedTargets: CollectedActivityTarget[] = [];
-      const feedWaterlineAt = latestActivityRefreshAt(state);
-      for (const target of targets) {
-        const items: ActivityItem[] = [];
-        for (const step of target.steps) {
-          const stepResult = await fetchFriendActivityStep(fetchImpl, step, onRequestAttempt);
-          if (!stepResult.ok) return { state, result: stepResult.result };
-          items.push(...stepResult.items);
-          onProgress?.(step);
+    async refreshFriendActivity(state, scope, onProgress, options = {}) {
+      try {
+        throwIfActivityRequestAborted(options.signal);
+        const normalizedScope = normalizeActivityRefreshScope(scope);
+        const targets = planActivityRefreshTargets(state, normalizedScope);
+        if (targets.length === 0) {
+          return {
+            state,
+            result: {
+              ok: true,
+              source: "direct_fetch",
+              message: "当前视奸范围没有可刷新的动态。",
+              refreshedAt: nowIso()
+            }
+          };
         }
-        collectedTargets.push({ username: target.username, items: sortActivityItems(items), refreshedKinds: target.refreshedKinds });
+        const collectedTargets: CollectedActivityTarget[] = [];
+        const feedWaterlineAt = latestActivityRefreshAt(state);
+        for (const target of targets) {
+          const items: ActivityItem[] = [];
+          for (const step of target.steps) {
+            throwIfActivityRequestAborted(options.signal);
+            options.onRequestStart?.(step);
+            const stepResult = await fetchFriendActivityStep(fetchImpl, step, onRequestAttempt, options.signal);
+            throwIfActivityRequestAborted(options.signal);
+            if (!stepResult.ok) return { state, result: stepResult.result };
+            items.push(...stepResult.items);
+            onProgress?.(step);
+          }
+          collectedTargets.push({ username: target.username, items: sortActivityItems(items), refreshedKinds: target.refreshedKinds });
+        }
+        throwIfActivityRequestAborted(options.signal);
+        let nextState = collectedTargets.length ? clearActivityNewFlags(state) : state;
+        for (const target of collectedTargets) {
+          nextState = applyScopedActivityRefresh(
+            nextState,
+            target.username,
+            target.items,
+            target.refreshedKinds,
+            "direct_fetch",
+            undefined,
+            { clearExistingNew: false, feedWaterlineAt }
+          );
+        }
+        const refreshedAt = nowIso();
+        const collected = collectLaoFindsItems(nextState, collectedTargets.flatMap((target) => target.items), refreshedAt);
+        return {
+          state: collected.state,
+          result: { ok: true, source: "direct_fetch", message: "好友动态已刷新。", refreshedAt }
+        };
+      } catch (error) {
+        const result = activityRequestFailure(error, "direct_fetch");
+        if (!result) throw error;
+        return { state, result };
       }
-      let nextState = collectedTargets.length ? clearActivityNewFlags(state) : state;
-      for (const target of collectedTargets) {
-        nextState = applyScopedActivityRefresh(
-          nextState,
-          target.username,
-          target.items,
-          target.refreshedKinds,
-          "direct_fetch",
-          undefined,
-          { clearExistingNew: false, feedWaterlineAt }
-        );
-      }
-      const refreshedAt = nowIso();
-      const collected = collectLaoFindsItems(nextState, collectedTargets.flatMap((target) => target.items), refreshedAt);
-      return {
-        state: collected.state,
-        result: { ok: true, source: "direct_fetch", message: "好友动态已刷新。", refreshedAt }
-      };
     }
   };
 }
@@ -235,9 +249,10 @@ type FriendActivityFetchResult =
 async function fetchFriendActivityStep(
   fetchImpl: typeof fetch,
   step: ActivityRequestStep,
-  onRequestAttempt?: LinuxDoRequestAttemptCallback
+  onRequestAttempt?: LinuxDoRequestAttemptCallback,
+  signal?: AbortSignal
 ): Promise<FriendActivityFetchResult> {
-  const response = await safeFetch(fetchImpl, step.path, "direct_fetch", "activity", onRequestAttempt);
+  const response = await safeFetch(fetchImpl, step.path, "direct_fetch", "activity", onRequestAttempt, signal);
   if (!response.ok) return { ok: false, result: response.result };
   const items = activityKindsForRequestKind(step.kind).flatMap((kind) => {
     if (kind === "topic" || kind === "reply" || kind === "like") {
@@ -256,22 +271,28 @@ async function safeFetch(
   path: string,
   source: RefreshSource,
   family: RequestStatsFamily,
-  onRequestAttempt?: LinuxDoRequestAttemptCallback
+  onRequestAttempt?: LinuxDoRequestAttemptCallback,
+  signal?: AbortSignal
 ): Promise<SafeFetchResult> {
   const url = `https://linux.do${path}`;
-  onRequestAttempt?.(family, url);
   try {
-    const response = await fetchImpl(url, {
-      credentials: "include",
-      headers: { Accept: "application/json" }
-    });
-    const classified = await classifyFetchResponse(response);
-    if (!classified.ok) {
-      return { ok: false, result: failure(source, classified.reason, classified.message) };
-    }
-    return { ok: true as const, json: classified.json };
-  } catch {
-    return { ok: false, result: failure(source, "network_error", "网络请求失败，已停止本轮刷新。") };
+    const request = async (requestSignal?: AbortSignal): Promise<SafeFetchResult> => {
+      throwIfActivityRequestAborted(requestSignal);
+      onRequestAttempt?.(family, url);
+      const response = await fetchImpl(url, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        ...(requestSignal ? { signal: requestSignal } : {})
+      });
+      const classified = await classifyFetchResponse(response);
+      if (!classified.ok) {
+        return { ok: false, result: failure(source, classified.reason, classified.message) };
+      }
+      return { ok: true, json: classified.json };
+    };
+    return family === "activity" ? await runActivityRequest(request, { signal }) : await request();
+  } catch (error) {
+    return { ok: false, result: activityRequestFailure(error, source) ?? failure(source, "network_error", "网络请求失败，已停止本轮刷新。") };
   }
 }
 

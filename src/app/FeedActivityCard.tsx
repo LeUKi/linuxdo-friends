@@ -2,26 +2,28 @@ import type React from "react";
 import { ExternalLink } from "lucide-react";
 import { formatRelativeTime } from "../shared/time";
 import type { ActivityItem } from "../shared/types";
-import { identityForActivityItem } from "../popup/selectors";
+import type { UserIdentityView } from "../popup/selectors";
 import { kindIcon, kindText } from "./activityKinds";
 import { absoluteLinuxDoUrl } from "./activityLinks";
 import { UserIdentityRow } from "./UserIdentityRow";
+import { activityDisplayText } from "../domain/activityDisplay";
+import { EmojiByName, EmojiText } from "./EmojiText";
 
 export function FeedActivityCard({
+  identity,
   item,
   now,
-  onOpenActivityLink,
-  state
+  onOpenActivityLink
 }: {
+  identity: UserIdentityView;
   item: ActivityItem;
   now: number;
   onOpenActivityLink: (event: React.MouseEvent<HTMLAnchorElement>, href: string) => void;
-  state: Parameters<typeof identityForActivityItem>[0];
 }) {
   return (
     <article className="feed-card">
       <div className="feed-head">
-        <UserIdentityRow identity={identityForActivityItem(state, item)} compact />
+        <UserIdentityRow identity={identity} compact />
         <div className="feed-time">
           {item.isNew ? <span className="new-dot" aria-label="新动态" /> : null}
           <time dateTime={item.occurredAt}>{formatRelativeTime(item.occurredAt, now)}</time>
@@ -51,7 +53,9 @@ export function ActivityCardBody({
   item: ActivityItem;
   onOpenActivityLink: (event: React.MouseEvent<HTMLAnchorElement>, href: string) => void;
 }) {
-  const title = item.topicTitle || item.title;
+  const title = (item.topicTitle ? activityDisplayText(item, "topicTitle") : activityDisplayText(item, "title")) ?? "";
+  const excerpt = activityDisplayText(item, "excerpt");
+  const boostText = activityDisplayText(item, "boostText");
   const href = absoluteLinuxDoUrl(item.url);
   const kindCard = <ActivityKindCard href={href} item={item} onOpenActivityLink={onOpenActivityLink} />;
   if (item.kind === "boost") {
@@ -59,11 +63,11 @@ export function ActivityCardBody({
       <div className="feed-main">
         {kindCard}
         <div className="feed-primary-block">
-          <p className="feed-primary">{item.boostText || "Boost 了帖子"}</p>
+          <p className="feed-primary">{boostText ? <EmojiText text={boostText} /> : "Boost 了帖子"}</p>
           <a className="feed-context-link" href={href} target="_blank" rel="noreferrer" onClick={(event) => onOpenActivityLink(event, href)}>
             <ExternalText text={title} />
           </a>
-          {item.excerpt ? <p className="feed-excerpt">{item.excerpt}</p> : null}
+          {excerpt ? <p className="feed-excerpt"><EmojiText text={excerpt} /></p> : null}
         </div>
       </div>
     );
@@ -73,11 +77,11 @@ export function ActivityCardBody({
       <div className="feed-main">
         {kindCard}
         <div className="feed-primary-block">
-          <p className="feed-primary">{item.reactionValue ? `回应了 ${item.reactionValue}` : "回应了帖子"}</p>
+          <p className="feed-primary">{item.reactionValue ? <>回应了 <EmojiByName name={item.reactionValue} variant="reaction" /></> : "回应了帖子"}</p>
           <a className="feed-context-link" href={href} target="_blank" rel="noreferrer" onClick={(event) => onOpenActivityLink(event, href)}>
             <ExternalText text={title} />
           </a>
-          {item.excerpt ? <p className="feed-excerpt">{item.excerpt}</p> : null}
+          {excerpt ? <p className="feed-excerpt"><EmojiText text={excerpt} /></p> : null}
         </div>
       </div>
     );
@@ -91,7 +95,7 @@ export function ActivityCardBody({
           <a className="feed-context-link" href={href} target="_blank" rel="noreferrer" onClick={(event) => onOpenActivityLink(event, href)}>
             <ExternalText text={title} />
           </a>
-          {item.excerpt ? <p className="feed-excerpt">{item.excerpt}</p> : null}
+          {excerpt ? <p className="feed-excerpt"><EmojiText text={excerpt} /></p> : null}
         </div>
       </div>
     );
@@ -101,7 +105,7 @@ export function ActivityCardBody({
       <div className="feed-main">
         {kindCard}
         <div className="feed-primary-block">
-          {item.excerpt ? <p className="feed-primary">{item.excerpt}</p> : <p className="feed-primary">回复了话题</p>}
+          {excerpt ? <p className="feed-primary"><EmojiText text={excerpt} /></p> : <p className="feed-primary">回复了话题</p>}
           <a className="feed-context-link" href={href} target="_blank" rel="noreferrer" onClick={(event) => onOpenActivityLink(event, href)}>
             <ExternalText text={title} />
           </a>
@@ -116,7 +120,7 @@ export function ActivityCardBody({
         <a className="feed-title" href={href} target="_blank" rel="noreferrer" onClick={(event) => onOpenActivityLink(event, href)}>
           <ExternalText text={title} />
         </a>
-        {item.excerpt ? <p className="feed-excerpt">{item.excerpt}</p> : null}
+        {excerpt ? <p className="feed-excerpt"><EmojiText text={excerpt} /></p> : null}
       </div>
     </div>
   );
@@ -153,7 +157,7 @@ function ActivityKindCard({
 function ExternalText({ text }: { text: string }) {
   return (
     <span className="external-text">
-      <span>{text}</span>
+      <span><EmojiText text={text} /></span>
       <ExternalLink size={12} aria-hidden="true" />
     </span>
   );

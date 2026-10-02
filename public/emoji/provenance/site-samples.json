@@ -1,0 +1,20 @@
+[
+  {
+    "url": "https://linux.do/images/emoji/twemoji/heart.png?v=15",
+    "byteLength": 497,
+    "sha256": "423d362d8d7ecc5cac66502dc259b748e63910e571785d12b1a91ef14998910c",
+    "cfPolished": "ok, orig_size=498",
+    "rgbaSha256": "5c2161e22312cf869faf0801caf001ce0f6ed7feadf1fbe8e8d9fa798ab54df3",
+    "verificationAssetPath": "emoji/provenance/423d362d8d7ecc5cac66502dc259b748e63910e571785d12b1a91ef14998910c.png"
+  },
+  {
+    "url": "https://linux.do/images/emoji/twemoji/hugs.png?v=15",
+    "byteLength": 1262,
+    "sha256": "75051001faed2bddddb6c9e67ee6b62f4f6e72395d2effcaa017bd4e6970b29f"
+  },
+  {
+    "url": "https://linux.do/images/emoji/twemoji/joy.png?v=15",
+    "byteLength": 1095,
+    "sha256": "c252a58367211c11d839155e50dc5e98551826c64b8d2e8d6267124c054ceae0"
+  }
+]

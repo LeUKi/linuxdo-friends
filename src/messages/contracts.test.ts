@@ -2,6 +2,32 @@ import { describe, expect, it } from "vitest";
 import { isBackgroundCommand } from "./contracts";
 
 describe("message contracts", () => {
+  it("accepts 10-second to 720-minute dredge intervals and rejects values outside that range", () => {
+    for (const interval of [10 / 60, 59 / 60, 1, 5, 20, 720]) {
+      expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: interval } })).toBe(true);
+    }
+    for (const interval of [0, 9 / 60, 721, NaN, Infinity, "10"]) {
+      expect(isBackgroundCommand({ type: "updateSettings", settings: { timedActivityRefreshIntervalMinutes: interval } })).toBe(false);
+    }
+  });
+
+  it("accepts cache reads for emoji names and versioned image URIs", () => {
+    for (const name of ["hugs", "+1", "bili_052", "猫猫"]) {
+      expect(isBackgroundCommand({ type: "getCachedEmojiImage", name })).toBe(true);
+      expect(isBackgroundCommand({ type: "getCachedEmojiImage", name, url: "https://linux.do/uploads/emoji.png?v=15" })).toBe(true);
+    }
+    expect(isBackgroundCommand({ type: "getCachedEmojiImage", name: "hugs", url: "https://linuxdo-uploads.s3.ldstatic.com/original/image.png" })).toBe(true);
+  });
+
+  it("rejects invalid cached-image names and unsafe URLs before dispatch", () => {
+    for (const name of [undefined, "", " ", 1, "a\u0000b", "a".repeat(257)]) {
+      expect(isBackgroundCommand({ type: "getCachedEmojiImage", name })).toBe(false);
+    }
+    for (const url of [null, 1, "", "https://evil.example/a.png", "http://linux.do/a.png", "https://user@linux.do/a.png", "data:image/png;base64,a", "https://linux.do/" + "a".repeat(8192)]) {
+      expect(isBackgroundCommand({ type: "getCachedEmojiImage", name: "hugs", url })).toBe(false);
+    }
+  });
+
   it("accepts rule-derived manual activity refresh ownership", () => {
     expect(
       isBackgroundCommand({

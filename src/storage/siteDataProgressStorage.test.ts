@@ -3,6 +3,7 @@ import { createMockStorage } from "../test/mockStorage";
 import {
   isStaleRunningSiteDataProgress,
   loadSiteDataProgressState,
+  normalizeSiteDataProgress,
   resetSiteDataProgressFallbackStorage,
   saveSiteDataProgressState,
   SITE_DATA_PROGRESS_STORAGE_KEY,
@@ -10,6 +11,12 @@ import {
 } from "./siteDataProgressStorage";
 
 describe("site data progress session storage", () => {
+  it("keeps manual round ownership, cancellation and request diagnostics across surfaces", () => {
+    const now = new Date().toISOString();
+    const progress = { taskId: "manual-1", taskType: "activity", scope: { kind: "reply" }, trigger: "manual", timedRunId: "run-1", status: "cancelled", retiredReason: "user_cancelled", completed: 0, total: 1, requestStartedAt: now, phase: "request", startedAt: now, updatedAt: now };
+    expect(normalizeSiteDataProgress(progress)).toMatchObject(progress);
+    expect(normalizeSiteDataProgress({ ...progress, requestStartedAt: "invalid", phase: "unknown" })).toMatchObject({ requestStartedAt: undefined, phase: undefined });
+  });
   it("saves and loads refresh progress from session storage", async () => {
     const storage = createMockStorage({});
     const progress = {

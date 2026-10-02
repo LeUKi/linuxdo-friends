@@ -1,4 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { sendCommand } from "../messages/client";
+import type { BeginDredgeRunResult, DredgeRunOutcome } from "../shared/types";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { OverlayPortal, OverlayScope, useAnchoredLayer } from "./FloatingLayer";
+import { useModalKeyboardFocus } from "./useModalKeyboardFocus";
+import { RetainedActivityPage } from "./RetainedActivityPage";
+import { VirtualActivityList } from "./VirtualActivityList";
+import { createVirtualActivityListController, type VirtualActivityListController } from "./activityListViewport";
 import { useAtom, useSetAtom } from "jotai";
 import {
   Check,
@@ -28,7 +36,6 @@ import {
 } from "../storage/autoRefreshSessionStorage";
 import { TIMED_ACTIVITY_HEARTBEAT_MS, type TimedActivityRefreshSession } from "../storage/timedActivityRefreshSessionStorage";
 import {
-  claimTimedActivityRefreshControllerAtom,
   loadTimedActivityRefreshSessionAtom,
   observeTimedActivityRefreshSessionAtom,
   patchTimedActivityRefreshSessionAtom,
@@ -40,7 +47,6 @@ import {
   addFriendFromKnownUserAtom,
   appStateAtom,
   activateLinuxDoPageTabAtom,
-  completeRuleDerivedLaoFindsDredgeAtom,
   cacheAvatarsAtom,
   checkForUpdatesAtom,
   clearLaoFindsItemsAtom,
@@ -77,6 +83,7 @@ import {
   updateCheckAtom
 } from "../state/atoms";
 import { VersionBadge } from "./VersionStatus";
+import { StopActivityControl } from "./StopActivityControl";
 import { AvatarImageContext } from "./AvatarContext";
 import { FriendCandidateList } from "./FriendManagement";
 import { FriendNotePreview, type FriendNoteSaveResult } from "./FriendNoteEditor";
@@ -126,16 +133,16 @@ import { normalizeUsername } from "../domain/friends";
 import { deriveRequestStatsView } from "../domain/requestStats";
 import {
   type UserIdentityView,
+  type FeedRenderEntry,
+  type LaoFindsItemView,
   deriveActivityRequestCounts,
   deriveActivityFreshness,
   deriveActivityRefreshScope,
-  deriveFeedItems,
-  deriveFeedRenderEntries,
+  deriveFeedView,
   deriveFeedUserOptions,
   deriveFollowedCandidates,
   deriveFriendList,
   deriveLaoFindsItems,
-  identityForActivityItem,
   identityForUsername
 } from "../popup/selectors";
 import "../styles/app.css";
@@ -144,8 +151,6 @@ type AppSurface = "side-panel" | "in-page";
 const RELATIVE_TIME_TICK_MS = 30_000;
 const AUTO_REFRESH_COUNTDOWN_TICK_MS = 1_000;
 const TIMED_ACTIVITY_COUNTDOWN_TICK_MS = 1_000;
-const TIMED_ACTIVITY_BUSY_RETRY_DELAY_MS = 15_000;
-const FEED_SCROLL_TOP_GAP = 8;
 
 type AutoRefreshCountdownSchedule = {
   dueAt: number;
@@ -161,50 +166,13 @@ const activityKindOptions: Array<FilterOption<ActivityKindFilter>> = [
   { value: "like", label: "点赞", icon: kindIcon("like"), tone: "like" }
 ];
 
-function scrollTargetBelowSticky(target: HTMLElement) {
-  const stickyHeight = stickyTopHeightFor(target);
-  const scrollContainer = findScrollContainer(target);
-  const targetRect = target.getBoundingClientRect();
-
-  if (scrollContainer) {
-    const containerRect = scrollContainer.getBoundingClientRect();
-    scrollContainer.scrollTo({
-      top: Math.max(0, scrollContainer.scrollTop + targetRect.top - containerRect.top - stickyHeight - FEED_SCROLL_TOP_GAP),
-      behavior: "smooth"
-    });
-    return;
-  }
-
-  window.scrollTo({
-    top: Math.max(0, window.scrollY + targetRect.top - stickyHeight - FEED_SCROLL_TOP_GAP),
-    behavior: "smooth"
-  });
-}
-
-function stickyTopHeightFor(target: HTMLElement) {
-  const root = target.getRootNode();
-  const sticky =
-    root instanceof Document || root instanceof ShadowRoot
-      ? root.querySelector<HTMLElement>(".sticky-top")
-      : document.querySelector<HTMLElement>(".sticky-top");
-  return sticky?.getBoundingClientRect().height ?? 0;
-}
-
-function findScrollContainer(target: HTMLElement) {
-  for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-    const { overflowY } = window.getComputedStyle(parent);
-    if ((overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") && parent.scrollHeight > parent.clientHeight) {
-      return parent;
-    }
-  }
-  return null;
-}
-
 export function FriendsApp({
   friendNoteTooltipPortalTarget,
+  scrollContainer,
   surface = "side-panel"
 }: {
   friendNoteTooltipPortalTarget?: Element | DocumentFragment;
+  scrollContainer?: HTMLElement;
   surface?: AppSurface;
 }) {
   const [state] = useAtom(appStateAtom);
@@ -219,7 +187,6 @@ export function FriendsApp({
   const [uiScene] = useAtom(uiSceneAtom);
   const checkForUpdates = useSetAtom(checkForUpdatesAtom);
   const claimAutoRefreshController = useSetAtom(claimAutoRefreshControllerAtom);
-  const claimTimedActivityRefreshController = useSetAtom(claimTimedActivityRefreshControllerAtom);
   const loadAutoRefreshSession = useSetAtom(loadAutoRefreshSessionAtom);
   const loadTimedActivityRefreshSession = useSetAtom(loadTimedActivityRefreshSessionAtom);
   const loadCloudArchiveLocalState = useSetAtom(loadCloudArchiveLocalStateAtom);
@@ -237,7 +204,6 @@ export function FriendsApp({
   const observeTimedActivityRefreshSession = useSetAtom(observeTimedActivityRefreshSessionAtom);
   const observeUiScene = useSetAtom(observeUiSceneAtom);
   const addFriendFromKnownUser = useSetAtom(addFriendFromKnownUserAtom);
-  const completeRuleDerivedLaoFindsDredge = useSetAtom(completeRuleDerivedLaoFindsDredgeAtom);
   const cacheAvatars = useSetAtom(cacheAvatarsAtom);
   const identifyCurrentAccount = useSetAtom(identifyCurrentAccountAtom);
   const openLinuxDoHome = useSetAtom(openLinuxDoHomeAtom);
@@ -266,16 +232,33 @@ export function FriendsApp({
   const updateAutoRefreshInterval = useSetAtom(updateAutoRefreshIntervalAtom);
   const updateUiScene = useSetAtom(updateUiSceneAtom);
   const [appStateLoaded, setAppStateLoaded] = useState(false);
+  const [uiSceneLoaded, setUiSceneLoaded] = useState(false);
   const [siteDataProgressLoaded, setSiteDataProgressLoaded] = useState(false);
   const [accountDetecting, setAccountDetecting] = useState(false);
+  const [stopFeedbackTarget, setStopFeedbackTarget] = useState<HTMLDivElement | null>(null);
   const [relativeNow, setRelativeNow] = useState(() => Date.now());
   const [progressNow, setProgressNow] = useState(() => Date.now());
   const surfaceIdRef = useRef(`${surface}:${Date.now()}:${Math.random().toString(36).slice(2)}`);
   const feedTopRef = useRef<HTMLElement>(null);
+  const findsTopRef = useRef<HTMLElement>(null);
+  const [feedViewport] = useState(() => createVirtualActivityListController<string>());
+  const [findsViewport] = useState(() => createVirtualActivityListController<string>());
+  const manageFocusRef = useRef<HTMLElement | null>(null);
   const { tab, feedKindFilter: kindFilter, feedUserFilter: userFilter, addFriendModalOpen: modalOpen } = uiScene;
+  const previousListScene = useRef({ tab, kindFilter, userFilter });
+  useLayoutEffect(() => {
+    feedViewport.setActive(tab === "feed");
+    findsViewport.setActive(tab === "finds");
+    const previous = previousListScene.current;
+    if (previous.kindFilter !== kindFilter || previous.userFilter !== userFilter) feedViewport.requestTop();
+    if (previous.tab === "feed" && tab !== "feed") {
+      void updateUiScene({ activityKindPopover: { open: false }, feedUserPopover: { open: false } });
+    }
+    previousListScene.current = { tab, kindFilter, userFilter };
+  }, [tab, kindFilter, userFilter, feedViewport, findsViewport, updateUiScene]);
 
   useEffect(() => {
-    void loadUiScene();
+    void loadUiScene().finally(() => setUiSceneLoaded(true));
     void loadState().finally(() => setAppStateLoaded(true));
     void loadPageScriptStatus();
     void loadSiteDataProgress().finally(() => setSiteDataProgressLoaded(true));
@@ -401,10 +384,11 @@ export function FriendsApp({
 
   const friends = useMemo(() => deriveFriendList(state), [state]);
   const followedCandidates = useMemo(() => deriveFollowedCandidates(state), [state]);
-  const feedUserOptions = useMemo(() => deriveFeedUserOptions(state), [state]);
-  const feedItems = useMemo(() => deriveFeedItems(state, { kind: kindFilter, username: userFilter }), [kindFilter, state, userFilter]);
-  const feedEntries = useMemo(() => deriveFeedRenderEntries(state, { kind: kindFilter, username: userFilter }), [kindFilter, state, userFilter]);
-  const laoFindsItems = useMemo(() => deriveLaoFindsItems(state), [state]);
+  const feedUserOptions = useMemo(() => tab === "feed" ? deriveFeedUserOptions(state) : [], [tab, state.friends, state.friendProfiles, state.followedUsers, state.avatarCache]);
+  const feedView = useMemo(() => tab === "feed" ? deriveFeedView(state, { kind: kindFilter, username: userFilter }) : null,
+    [tab, kindFilter, userFilter, state.activity, state.friends, state.friendProfiles, state.followedUsers, state.avatarCache, state.activityFeedWaterlineAt]);
+  const laoFindsItems = useMemo(() => tab === "finds" ? deriveLaoFindsItems(state) : [],
+    [tab, state.laoFindsItems, state.friends, state.friendProfiles, state.followedUsers, state.avatarCache, state.dredgeRules]);
   const activityRefreshScope = useMemo(() => deriveActivityRefreshScope({ kind: kindFilter, username: userFilter }), [kindFilter, userFilter]);
   const activityRequestCounts = useMemo(() => deriveActivityRequestCounts(state, userFilter), [state, userFilter]);
   const activityFreshness = useMemo(() => deriveActivityFreshness(state, activityRefreshScope), [activityRefreshScope, state]);
@@ -431,12 +415,10 @@ export function FriendsApp({
   });
   const timedActivityRefresh = useTimedActivityRefresh({
     appStateLoaded,
-    claimController: claimTimedActivityRefreshController,
     patchSession: patchTimedActivityRefreshSession,
     progress: visibleSiteDataProgress,
     progressLoaded: siteDataProgressLoaded,
     refresh: refreshFriendActivityForTimedRun,
-    completeRuleDerivedLaoFindsDredge,
     session: timedActivityRefreshSession,
     state,
     onManualStatus: setStatus,
@@ -471,6 +453,7 @@ export function FriendsApp({
   }, [cacheAvatars, state.avatarCache, state.followedUsers, state.friendProfiles, state.friends, surface]);
 
   function jumpToUserFeed(username: Username) {
+    feedViewport.requestTop();
     void updateUiScene({ feedUserFilter: username, tab: "feed" });
     clearStatus();
     void refreshVisibleFeedActivity({ kind: kindFilter, usernames: [username] });
@@ -481,29 +464,21 @@ export function FriendsApp({
     await refreshFriendActivity(scope);
   }
 
-  function scrollFeedToTop() {
-    if (feedTopRef.current) {
-      scrollTargetBelowSticky(feedTopRef.current);
-    }
-  }
-
-  function scheduleFeedScrollToTop() {
-    if (typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(() => scrollFeedToTop());
-      return;
-    }
-    window.setTimeout(scrollFeedToTop, 0);
-  }
-
   function changeTab(nextTab: typeof uiScene.tab) {
-    void updateUiScene({ tab: nextTab });
-    clearStatus();
-    if (nextTab === "feed" || nextTab === "finds") {
-      scheduleFeedScrollToTop();
+    if (nextTab === tab) {
+      if (nextTab === "feed") feedViewport.requestTop();
+      if (nextTab === "finds") findsViewport.requestTop();
+    } else {
+      // Freeze the old reading anchor before the shared scroll root shrinks.
+      feedViewport.setActive(false);
+      findsViewport.setActive(false);
     }
+    void updateUiScene({ tab: nextTab, activityKindPopover: { open: false }, feedUserPopover: { open: false } });
+    clearStatus();
   }
 
   function clearFeedFilters() {
+    feedViewport.requestTop();
     void updateUiScene({
       feedKindFilter: "all",
       feedUserFilter: "all",
@@ -528,11 +503,12 @@ export function FriendsApp({
     }
   }
 
-  function handleActivityLinkClick(event: React.MouseEvent<HTMLAnchorElement>, href: string) {
-    if (!state.settings.openActivityLinksInPage || !shouldHandleActivityLinkClick(event) || !isLinuxDoActivityHref(href)) return;
+  const openActivityLinksInPage = state.settings.openActivityLinksInPage;
+  const handleActivityLinkClick = useCallback((event: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (!openActivityLinksInPage || !shouldHandleActivityLinkClick(event) || !isLinuxDoActivityHref(href)) return;
     event.preventDefault();
     void openActivityLink(href);
-  }
+  }, [openActivityLinksInPage, openActivityLink]);
 
   const statusAction = status
     ? repairActionForStatus(status, repairLinuxDoPageScript, openLinuxDoHome, () => void openOptionsPage())
@@ -585,6 +561,8 @@ export function FriendsApp({
                       void updateSettings({ timedActivityRefreshEnabled: enabled });
                     }}
                     progress={displayDredgeProgress}
+                    stopProgress={siteDataProgress}
+                    feedbackTarget={stopFeedbackTarget}
                     session={timedActivityRefreshSession}
                     settings={state.settings}
                   />
@@ -592,16 +570,17 @@ export function FriendsApp({
               ) : null}
             </div>
           </header>
+          {surface === "side-panel" ? <div ref={setStopFeedbackTarget} className="header-stop-feedback" /> : null}
 
           <section className="tab-bar" aria-label="视图切换">
             <nav className="tabs" aria-label="视图切换">
               <button className={tab === "friends" ? "active" : ""} onClick={() => changeTab("friends")} type="button">
                 佬相好
               </button>
-              <button className={tab === "feed" ? "active" : ""} onClick={() => changeTab("feed")} type="button">
+              <button className={tab === "feed" ? "active" : ""} onClick={() => changeTab("feed")} type="button" title={tab === "feed" ? "再次点击回到顶部" : "恢复佬友圈阅读位置"} aria-description={tab === "feed" ? "再次点击回到顶部" : undefined}>
                 佬友圈
               </button>
-              <button className={tab === "finds" ? "active" : ""} onClick={() => changeTab("finds")} type="button">
+              <button className={tab === "finds" ? "active" : ""} onClick={() => changeTab("finds")} type="button" title={tab === "finds" ? "再次点击回到顶部" : "恢复佬有料阅读位置"} aria-description={tab === "finds" ? "再次点击回到顶部" : undefined}>
                 佬有料
               </button>
             </nav>
@@ -629,7 +608,7 @@ export function FriendsApp({
           loading={loading}
           now={relativeNow}
           onJumpToFeed={jumpToUserFeed}
-          onOpenModal={() => void updateUiScene({ addFriendModalOpen: true })}
+          onOpenModal={(event) => { manageFocusRef.current = event.currentTarget; void updateUiScene({ addFriendModalOpen: true }); }}
           onRefresh={() => void refreshFriendProfiles()}
           onAutoRefreshEnabledChange={(enabled) => void updateAutoRefreshEnabled(enabled)}
           onAutoRefreshIntervalChange={(interval) => void updateAutoRefreshInterval(interval)}
@@ -638,12 +617,15 @@ export function FriendsApp({
           refreshDisabled={refreshDisabled}
           autoRefresh={autoRefreshSession}
         />
-      ) : tab === "feed" ? (
+      ) : null}
+      <RetainedActivityPage active={uiSceneLoaded && tab === "feed"} name="feed">
         <FeedTab
+          viewport={feedViewport}
+          scrollTarget={scrollContainer ?? window}
           activityFreshness={activityFreshness}
           friendsCount={friends.length}
-          feedEntries={feedEntries}
-          feedItemsCount={feedItems.length}
+          feedEntries={feedView?.entries ?? []}
+          feedItemsCount={feedView?.count ?? 0}
           feedTopRef={feedTopRef}
           kindFilter={kindFilter}
           now={relativeNow}
@@ -658,14 +640,17 @@ export function FriendsApp({
           requestCounts={activityRequestCounts}
           refreshDisabled={refreshDisabled}
           scope={activityRefreshScope}
-          state={state}
+          selectedIdentity={userFilter === "all" ? undefined : identityForUsername(state, userFilter)}
           uiScene={uiScene}
           userFilter={userFilter}
           userOptions={feedUserOptions}
         />
-      ) : (
+      </RetainedActivityPage>
+      <RetainedActivityPage active={uiSceneLoaded && tab === "finds"} name="finds">
         <LaoFindsTab
-          feedTopRef={feedTopRef}
+          viewport={findsViewport}
+          scrollTarget={scrollContainer ?? window}
+          feedTopRef={findsTopRef}
           items={laoFindsItems}
           now={relativeNow}
           onClearAll={() => void clearLaoFindsItems()}
@@ -686,10 +671,12 @@ export function FriendsApp({
           session={timedActivityRefreshSession}
           surface={surface}
         />
-      )}
+      </RetainedActivityPage>
 
       {modalOpen ? (
         <AddFriendModal
+          restoreFocusRef={manageFocusRef}
+          localOverlay={surface === "in-page"}
           candidates={followedCandidates}
           currentAccount={state.currentAccount?.username}
           friends={friends}
@@ -743,7 +730,7 @@ function FriendListTab({
   onAutoRefreshEnabledChange: (enabled: boolean) => void;
   onAutoRefreshIntervalChange: (interval: FriendStatusAutoRefreshIntervalMinutes) => void;
   onJumpToFeed: (username: Username) => void;
-  onOpenModal: () => void;
+  onOpenModal: React.MouseEventHandler<HTMLButtonElement>;
   onRefresh: () => void;
   progress: SiteDataTaskProgress | null;
   profileFreshness: { label: string; refreshedAt?: string };
@@ -816,7 +803,13 @@ function FriendListTab({
   );
 }
 
+const feedEntryKey = (entry: FeedRenderEntry) => entry.type === "activity" ? `activity:${entry.item.id}` : entry.id;
+const isFeedAnchor = (entry: FeedRenderEntry) => entry.type === "activity";
+const findsEntryKey = (entry: LaoFindsItemView) => entry.item.id;
+
 function FeedTab({
+  viewport,
+  scrollTarget,
   activityFreshness,
   feedTopRef,
   friendsCount,
@@ -835,15 +828,17 @@ function FeedTab({
   refreshDisabled,
   requestCounts,
   scope,
-  state,
+  selectedIdentity,
   uiScene,
   userFilter,
   userOptions
 }: {
+  viewport: VirtualActivityListController<string>;
+  scrollTarget: Window | HTMLElement;
   activityFreshness: { label: string; refreshedAt?: string };
   feedTopRef: React.RefObject<HTMLElement | null>;
   friendsCount: number;
-  feedEntries: ReturnType<typeof deriveFeedRenderEntries>;
+  feedEntries: FeedRenderEntry[];
   feedItemsCount: number;
   kindFilter: ActivityKindFilter;
   now: number;
@@ -858,13 +853,13 @@ function FeedTab({
   refreshDisabled: boolean;
   requestCounts: Record<ActivityKindFilter, number>;
   scope: ActivityRefreshScope;
-  state: Parameters<typeof identityForActivityItem>[0];
+  selectedIdentity?: UserIdentityView;
   uiScene: UiSceneState;
   userFilter: "all" | Username;
   userOptions: UserIdentityView[];
 }) {
   const activityProgress = progress?.taskType === "activity" ? progress : null;
-  const selectedIdentity = userFilter === "all" ? undefined : identityForUsername(state, userFilter);
+  useLayoutEffect(() => { if (feedEntries.length === 0) viewport.clear(); }, [feedEntries.length, viewport]);
   const filtersActive = kindFilter !== "all" || userFilter !== "all";
   const userFilterOptions = useMemo<Array<FilterOption<"all" | Username>>>(
     () => [
@@ -887,13 +882,11 @@ function FeedTab({
     [requestCounts]
   );
   function scrollFeedToTop() {
-    if (feedTopRef.current) {
-      scrollTargetBelowSticky(feedTopRef.current);
-    }
+    viewport.requestTop();
   }
 
   return (
-    <section ref={feedTopRef}>
+    <section ref={feedTopRef} tabIndex={-1} aria-label="佬友圈动态列表" data-activity-page="feed">
       <div className="tab-action-row feed-action-row">
         <button className="refresh-button refresh-button-with-meta feed-refresh-button" onClick={onRefresh} disabled={refreshDisabled} type="button">
           <RefreshButtonContent
@@ -943,15 +936,15 @@ function FeedTab({
       ) : feedItemsCount === 0 ? (
         <p className="empty">暂无匹配动态。可以刷新动态，或换个筛选条件。</p>
       ) : (
-        <div className="list">
-          {feedEntries.map((entry) =>
+        <VirtualActivityList items={feedEntries} getItemKey={feedEntryKey} isAnchorItem={isFeedAnchor}
+          controller={viewport} scrollTarget={scrollTarget} listTopRef={feedTopRef} fallbackFocusRef={feedTopRef}
+          label="佬友圈动态" renderItem={({ item: entry }) =>
             entry.type === "waterline" ? (
-              <FeedWaterline key={entry.id} onBackToTop={scrollFeedToTop} />
+              <FeedWaterline onBackToTop={scrollFeedToTop} />
             ) : (
-              <FeedActivityCard item={entry.item} key={entry.item.id} now={now} onOpenActivityLink={onOpenActivityLink} state={state} />
+              <FeedActivityCard item={entry.item} now={now} onOpenActivityLink={onOpenActivityLink} identity={entry.identity} />
             )
-          )}
-        </div>
+          } />
       )}
       <div className="tab-bottom-spacer" aria-hidden="true" />
     </section>
@@ -959,6 +952,8 @@ function FeedTab({
 }
 
 function LaoFindsTab({
+  viewport,
+  scrollTarget,
   feedTopRef,
   items,
   now,
@@ -974,6 +969,8 @@ function LaoFindsTab({
   session,
   surface
 }: {
+  viewport: VirtualActivityListController<string>;
+  scrollTarget: Window | HTMLElement;
   feedTopRef: React.RefObject<HTMLElement | null>;
   items: ReturnType<typeof deriveLaoFindsItems>;
   now: number;
@@ -989,6 +986,7 @@ function LaoFindsTab({
   session: TimedActivityRefreshSession;
   surface: AppSurface;
 }) {
+  useLayoutEffect(() => { if (items.length === 0) viewport.clear(); }, [items.length, viewport]);
   const isSidePanel = surface === "side-panel";
   const manualRefreshDisabled = isSidePanel ? refreshDisabled || !dredgeRefreshAvailable : false;
   const manualRefreshLabel = isSidePanel ? "立即打捞" : "打开侧栏";
@@ -1008,7 +1006,7 @@ function LaoFindsTab({
     onClearAll();
   };
   return (
-    <section ref={feedTopRef}>
+    <section ref={feedTopRef} tabIndex={-1} aria-label="佬有料收录列表" data-activity-page="finds">
       <div className="tab-action-row finds-action-row">
         {isSidePanel ? (
           <button className="refresh-button refresh-button-with-meta finds-dredge-button" type="button" onClick={onManualRefresh} disabled={manualRefreshDisabled} title={manualRefreshTitle}>
@@ -1035,12 +1033,13 @@ function LaoFindsTab({
           暂时没有佬料。先到设置页新建打捞规则，然后手动刷新佬友圈或开启自动捞料。
         </p>
       ) : (
-        <div className="list">
-          {items.map(({ item, identity, matchedRules }) => {
+        <VirtualActivityList items={items} getItemKey={findsEntryKey} controller={viewport}
+          scrollTarget={scrollTarget} listTopRef={feedTopRef} fallbackFocusRef={feedTopRef} label="佬有料收录"
+          renderItem={({ item: { item, identity, matchedRules } }) => {
             const activityTime = item.activity.occurredAt ?? item.collectedAt;
             const ruleLabel = matchedRules.length ? `命中 ${matchedRules.map((rule) => rule.name).join("、")}` : "规则已删除";
             return (
-              <article className="finds-card" key={item.id}>
+              <article className="finds-card">
                 <div className="finds-card-head">
                   <UserIdentityRow identity={identity} compact />
                   <div className="finds-card-meta">
@@ -1060,8 +1059,7 @@ function LaoFindsTab({
                 </div>
               </article>
             );
-          })}
-        </div>
+          }} />
       )}
       <div className="tab-bottom-spacer" aria-hidden="true" />
     </section>
@@ -1116,6 +1114,8 @@ function TimedActivityRefreshControl({
   onOpenSettings,
   onToggle,
   progress,
+  stopProgress,
+  feedbackTarget,
   session,
   settings
 }: {
@@ -1127,13 +1127,17 @@ function TimedActivityRefreshControl({
   onOpenSettings: () => void;
   onToggle: (enabled: boolean) => void;
   progress: SiteDataTaskProgress | null;
+  stopProgress?: SiteDataTaskProgress | null;
+  feedbackTarget?: HTMLElement | null;
   session: TimedActivityRefreshSession;
   settings: AppState["settings"];
 }) {
   const [open, setOpen] = useState(false);
   const [countdownNow, setCountdownNow] = useState(now);
-  const menuRef = useRef<HTMLElement>(null);
+  const layer = useAnchoredLayer({ open, onOpenChange: setOpen, minWidth: 220, maxWidth: 320 });
   const runningProgress = progress?.taskType === "activity" && progress.status === "running" ? progress : null;
+  const stoppableProgress = stopProgress?.taskType === "activity" && stopProgress.status === "running" ? stopProgress : runningProgress;
+  const stopAvailable = Boolean(session.activeRunId || stoppableProgress);
   const baseModel = deriveTimedActivityRefreshControlModel({ now: countdownNow, progress: runningProgress, session, settings });
   const model = !dredgeRefreshAvailable && !baseModel.spinning
     ? { ...baseModel, copy: "无规则", tone: "waiting" as const, blinking: false, countdownActive: false }
@@ -1148,32 +1152,15 @@ function TimedActivityRefreshControl({
   }, [now]);
 
   useEffect(() => {
-    if (!model.countdownActive) return;
+    if (!model.countdownActive && !runningProgress) return;
     const timer = window.setTimeout(() => setCountdownNow(Date.now()), TIMED_ACTIVITY_COUNTDOWN_TICK_MS);
     return () => window.clearTimeout(timer);
-  }, [countdownNow, model.countdownActive]);
+  }, [countdownNow, model.countdownActive, runningProgress]);
 
-  useEffect(() => {
-    if (!open) return;
-    function handlePointerDown(event: PointerEvent) {
-      if (menuRef.current && !eventHappenedInside(event, menuRef.current)) {
-        setOpen(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
 
   return (
-    <section className={`timed-refresh-control timed-refresh-${model.tone}`} aria-label="自动捞料状态" ref={menuRef}>
-      <button className="timed-refresh-main" type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+    <section className={`timed-refresh-control timed-refresh-${model.tone}`} aria-label="自动捞料状态">
+      <button ref={layer.refs.setReference} className="timed-refresh-main" type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls={open ? layer.id : undefined} aria-haspopup="dialog">
         <span className="timed-refresh-icon" aria-hidden="true">
           {model.spinning ? <LoaderCircle className="spin-icon" size={15} /> : <Telescope className={model.blinking ? "timed-refresh-pulse-icon" : undefined} size={15} />}
         </span>
@@ -1182,8 +1169,10 @@ function TimedActivityRefreshControl({
         </span>
         <ChevronDown size={13} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className="refresh-menu timed-refresh-menu">
+      <StopActivityControl active={stopAvailable} runId={session.activeRunId ?? stoppableProgress?.timedRunId} taskId={stoppableProgress?.taskId.startsWith("aggregate:") ? undefined : stoppableProgress?.taskId} feedbackTarget={feedbackTarget} />
+      {open && layer.portalTarget ? createPortal(
+        <div id={layer.id} ref={layer.refs.setFloating} style={layer.floatingStyles} className="refresh-menu timed-refresh-menu" role="dialog" aria-label="自动捞料设置">
+          {runningProgress ? <ActivityRequestDetails progress={runningProgress} now={countdownNow} /> : session.activeRunId ? <p className="refresh-menu-warning">打捞尚未结束，可停止当前打捞。</p> : null}
           <button
             className={`refresh-menu-option refresh-menu-option-with-note${settings.timedActivityRefreshEnabled && !session.pausedReason ? " is-selected" : ""}`}
             type="button"
@@ -1228,7 +1217,7 @@ function TimedActivityRefreshControl({
               <span>规则配置</span>
             </button>
           </div>
-        </div>
+        </div>, layer.portalTarget
       ) : null}
     </section>
   );
@@ -1245,7 +1234,7 @@ function deriveTimedActivityRefreshControlModel({
   session: TimedActivityRefreshSession;
   settings: AppState["settings"];
 }) {
-  if (progress?.status === "running") {
+  if (progress?.status === "running" || session.activeRunId) {
     const display = deriveDredgeProgressDisplay(progress);
     return {
       copy: display.globalCopy ?? "打捞中 0%",
@@ -1279,6 +1268,18 @@ function deriveTimedActivityRefreshControlModel({
   };
 }
 
+function ActivityRequestDetails({ progress, now }: { progress: Extract<SiteDataTaskProgress, { taskType: "activity" }>; now: number }) {
+  const startedAt = parseTimestamp(progress.requestStartedAt);
+  const waitedSeconds = startedAt === undefined ? undefined : Math.max(0, Math.floor((now - startedAt) / 1000));
+  return <div className="timed-refresh-request-details" role="status">
+    <p>已完成 {Math.min(progress.completed, progress.total)}／{progress.total}</p>
+    <p>{progress.phase === "notifications" ? "正在发送通知" : progress.currentLabel ? `正在请求：${progress.currentLabel}` : "正在准备请求"}</p>
+    {progress.source && progress.phase !== "notifications" ? <p>{progress.source === "existing_tab" ? "页面请求" : "后台请求"}</p> : null}
+    {waitedSeconds !== undefined ? <p>已等待 {waitedSeconds} 秒</p> : null}
+    {waitedSeconds !== undefined && waitedSeconds >= 15 ? <p className="refresh-menu-warning">响应较慢，可继续等待或停止。</p> : null}
+  </div>;
+}
+
 function SplitRefreshButton({
   autoRefresh,
   disabled,
@@ -1307,28 +1308,11 @@ function SplitRefreshButton({
   warning: string;
 }) {
   const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const layer = useAnchoredLayer({ open, onOpenChange: setOpen, minWidth: 220, maxWidth: 320 });
 
-  useEffect(() => {
-    if (!open) return;
-    function handlePointerDown(event: PointerEvent) {
-      if (menuRef.current && !eventHappenedInside(event, menuRef.current)) {
-        setOpen(false);
-      }
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
 
   return (
-    <div className="split-refresh" ref={menuRef}>
+    <div className="split-refresh">
       <button className="refresh-button refresh-button-with-meta split-refresh-main" onClick={onRefresh} disabled={disabled} type="button">
         <RefreshButtonContent
           idleLabel={idleLabel}
@@ -1341,16 +1325,17 @@ function SplitRefreshButton({
         />
       </button>
       <button
+        ref={layer.refs.setReference}
         className={`split-refresh-toggle${autoRefresh.enabled ? " active" : ""}`}
         type="button"
         onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
+        aria-expanded={open} aria-controls={open ? layer.id : undefined} aria-haspopup="dialog"
         aria-label="自动刷新设置"
       >
         <ChevronDown size={15} aria-hidden="true" />
       </button>
-      {open ? (
-        <div className="refresh-menu">
+      {open && layer.portalTarget ? createPortal(
+        <div id={layer.id} ref={layer.refs.setFloating} style={layer.floatingStyles} className="refresh-menu" role="dialog" aria-label="自动刷新设置">
           <button
             className="refresh-menu-option"
             type="button"
@@ -1376,7 +1361,7 @@ function SplitRefreshButton({
             ))}
           </div>
           <p className="refresh-menu-warning">{warning}</p>
-        </div>
+        </div>, layer.portalTarget
       ) : null}
     </div>
   );
@@ -1466,12 +1451,10 @@ function useFriendStatusAutoRefresh({
 
 function useTimedActivityRefresh({
   appStateLoaded,
-  claimController,
   patchSession,
   progress,
   progressLoaded,
   refresh,
-  completeRuleDerivedLaoFindsDredge,
   session,
   state,
   onManualStatus,
@@ -1480,12 +1463,10 @@ function useTimedActivityRefresh({
   surfaceId
 }: {
   appStateLoaded: boolean;
-  claimController: (surfaceId: string) => Promise<TimedActivityRefreshSession>;
   patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>;
   progress: SiteDataTaskProgress | null;
   progressLoaded: boolean;
   refresh: (scope: ActivityRefreshScope, timedRunId: string, trigger: SiteDataTaskTrigger) => Promise<BackgroundResponse<AppState> | void>;
-  completeRuleDerivedLaoFindsDredge: (startedAt: string, scopes: ActivityRefreshScope[], trigger: SiteDataTaskTrigger) => Promise<BackgroundResponse<AppState> | void>;
   session: TimedActivityRefreshSession;
   state: AppState;
   onManualStatus?: (message: string | null) => void;
@@ -1494,6 +1475,13 @@ function useTimedActivityRefresh({
   surfaceId: string;
 }) {
   const refreshInFlightRef = useRef(false);
+  const attemptRef = useRef<LocalDredgeAttempt | null>(null);
+  const [runRevision, setRunRevision] = useState(0);
+  const retryNotBeforeRef = useRef(0);
+  const onSettled = (retryBegin: boolean) => {
+    retryNotBeforeRef.current = retryBegin ? Date.now() + 15_000 : 0;
+    setRunRevision((revision) => revision + 1);
+  };
   const pendingDueRef = useRef(false);
   const latestRef = useRef({ progress, session, state });
   const aggregateProgressRef = useRef<TimedActivityAggregateProgressState | null>(null);
@@ -1516,10 +1504,24 @@ function useTimedActivityRefresh({
   }, [progress]);
 
   useEffect(() => {
+    const attempt = attemptRef.current;
+    if (attempt?.runId && session.activeRunId !== attempt.runId) {
+      attempt.controller.abort();
+      attemptRef.current = null;
+      refreshInFlightRef.current = false;
+      pendingDueRef.current = false;
+      setRunRevision((revision) => revision + 1);
+    }
     const aggregate = aggregateProgressRef.current;
     if (!aggregate || session.activeRunId === aggregate.run.runId) return;
     updateAggregateProgress(null);
   }, [session.activeRunId]);
+
+  useEffect(() => () => {
+    attemptRef.current?.controller.abort();
+    attemptRef.current = null;
+    refreshInFlightRef.current = false;
+  }, []);
 
   const enabled = appStateLoaded && progressLoaded && surface === "side-panel" && state.settings.timedActivityRefreshEnabled;
   const intervalMinutes = state.settings.timedActivityRefreshIntervalMinutes;
@@ -1537,7 +1539,7 @@ function useTimedActivityRefresh({
     if (refreshInFlightRef.current) return;
     const intervalMs = state.settings.timedActivityRefreshIntervalMinutes * 60_000;
     const dueAt = deriveTimedActivityDueAt(latestRef.current.session, intervalMs);
-    const delay = Math.max(0, dueAt - Date.now());
+    const delay = Math.max(0, dueAt - Date.now(), retryNotBeforeRef.current - Date.now());
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
@@ -1551,14 +1553,13 @@ function useTimedActivityRefresh({
         }
         await runTimedActivityRefresh({
           trigger: "timed",
-          claimController,
-          getState: () => latestRef.current.state,
           onAggregateProgress: updateAggregateProgress,
+          onSettled,
           patchSession,
           refresh,
-          completeRuleDerivedLaoFindsDredge,
           shouldRun: () => autoRunEnabledRef.current && latestRef.current.state.settings.timedActivityRefreshEnabled,
           surfaceId,
+          attemptRef,
           refreshInFlightRef
         });
       })();
@@ -1568,8 +1569,8 @@ function useTimedActivityRefresh({
       window.clearTimeout(timer);
     };
   }, [
-    claimController,
     autoRunEnabledRef,
+    runRevision,
     controllerSurfaceId,
     enabled,
     enabledAt,
@@ -1582,7 +1583,6 @@ function useTimedActivityRefresh({
     scopeMode,
     surfaceId,
     state.settings.timedActivityRefreshIntervalMinutes,
-    completeRuleDerivedLaoFindsDredge
   ]);
 
   useEffect(() => {
@@ -1590,26 +1590,25 @@ function useTimedActivityRefresh({
     if (pausedReason) return;
     if (controllerSurfaceId && controllerSurfaceId !== surfaceId) return;
     if (!pendingDueRef.current && !session.pendingDue) return;
-    if (progress?.status === "running" || refreshInFlightRef.current) return;
+    if (progress?.status === "running" || refreshInFlightRef.current || retryNotBeforeRef.current > Date.now()) return;
     const intervalMs = state.settings.timedActivityRefreshIntervalMinutes * 60_000;
     if (deriveTimedActivityDueAt(latestRef.current.session, intervalMs) > Date.now()) return;
     if (!autoRunEnabledRef.current || !latestRef.current.state.settings.timedActivityRefreshEnabled) return;
     pendingDueRef.current = false;
     void runTimedActivityRefresh({
       trigger: "timed",
-      claimController,
-      getState: () => latestRef.current.state,
       onAggregateProgress: updateAggregateProgress,
+      onSettled,
       patchSession,
       refresh,
-      completeRuleDerivedLaoFindsDredge,
       shouldRun: () => autoRunEnabledRef.current && latestRef.current.state.settings.timedActivityRefreshEnabled,
       surfaceId,
+      attemptRef,
       refreshInFlightRef
     });
   }, [
-    claimController,
     autoRunEnabledRef,
+    runRevision,
     controllerSurfaceId,
     enabled,
     patchSession,
@@ -1618,7 +1617,6 @@ function useTimedActivityRefresh({
     refresh,
     session.pendingDue,
     surfaceId,
-    completeRuleDerivedLaoFindsDredge
   ]);
 
   function runNow() {
@@ -1632,14 +1630,13 @@ function useTimedActivityRefresh({
     }
     return runTimedActivityRefresh({
       trigger: "manual",
-      claimController,
-      getState: () => latestRef.current.state,
       onAggregateProgress: updateAggregateProgress,
+      onSettled,
       onManualStatus,
       patchSession,
       refresh,
-      completeRuleDerivedLaoFindsDredge,
       surfaceId,
+      attemptRef,
       refreshInFlightRef
     });
   }
@@ -1662,28 +1659,31 @@ function useTimedActivityRefresh({
   return { aggregateProgress, runNow, suppressPending };
 }
 
+interface LocalDredgeAttempt {
+  controller: AbortController;
+  runId?: string;
+}
+
 async function runTimedActivityRefresh({
-  claimController,
-  getState,
+  onSettled,
   onAggregateProgress,
   onManualStatus,
   patchSession,
   refresh,
-  completeRuleDerivedLaoFindsDredge,
   refreshInFlightRef,
+  attemptRef,
   shouldRun,
   surfaceId,
   trigger
 }: {
   trigger: SiteDataTaskTrigger;
-  claimController: (surfaceId: string) => Promise<TimedActivityRefreshSession>;
-  getState: () => AppState;
+  onSettled?: (retryBegin: boolean) => void;
   onAggregateProgress?: TimedActivityAggregateProgressUpdater;
   onManualStatus?: (message: string | null) => void;
   patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>;
   refresh: (scope: ActivityRefreshScope, timedRunId: string, trigger: SiteDataTaskTrigger) => Promise<BackgroundResponse<AppState> | void>;
-  completeRuleDerivedLaoFindsDredge: (startedAt: string, scopes: ActivityRefreshScope[], trigger: SiteDataTaskTrigger) => Promise<BackgroundResponse<AppState> | void>;
   refreshInFlightRef?: React.MutableRefObject<boolean>;
+  attemptRef: React.MutableRefObject<LocalDredgeAttempt | null>;
   shouldRun?: () => boolean;
   surfaceId: string;
 }) {
@@ -1696,170 +1696,104 @@ async function runTimedActivityRefresh({
     return;
   }
   if (shouldRun && !shouldRun()) return;
+  const attempt: LocalDredgeAttempt = { controller: new AbortController() };
+  attemptRef.current = attempt;
+  const signal = attempt.controller.signal;
+  const wait = <T,>(promise: Promise<T>) => waitForDredgeResult(promise, signal);
   localRefreshInFlightRef.current = true;
   reportManualStatus(null);
-  let manualPauseSnapshot: Pick<TimedActivityRefreshSession, "pausedReason" | "pausedMessage" | "lastFailureAt"> | undefined;
-  if (trigger === "manual") {
-    const currentSession = await patchSession({});
-    manualPauseSnapshot = {
-      pausedReason: currentSession.pausedReason,
-      pausedMessage: currentSession.pausedMessage,
-      lastFailureAt: currentSession.lastFailureAt
-    };
-    await patchSession({
-      pausedReason: undefined,
-      pausedMessage: undefined,
-      lastFailureAt: undefined
-    });
-  }
-  const claimed = await claimController(surfaceId);
-  if (shouldRun && !shouldRun()) {
-    await clearTimedActivityControllerLease(patchSession);
-    localRefreshInFlightRef.current = false;
-    return;
-  }
-  if (claimed.controllerSurfaceId !== surfaceId || !claimed.controllerHeartbeatAt) {
-    if (manualPauseSnapshot) await patchSession(manualPauseSnapshot);
-    reportManualStatus(manualDredgeClaimFailureMessage(claimed, surfaceId));
-    localRefreshInFlightRef.current = false;
-    return;
-  }
-  const state = getState();
-  if (shouldRun && !shouldRun()) {
-    await clearTimedActivityControllerLease(patchSession);
-    localRefreshInFlightRef.current = false;
-    return;
-  }
-  const scopes = deriveTimedActivityRefreshScopes(state, state.settings.timedActivityRefreshScopeMode);
-  const now = new Date();
-  const runStartedAt = now.toISOString();
-  if (scopes.length === 0) {
-    reportManualStatus(DREDGE_REFRESH_UNAVAILABLE_MESSAGE);
-    const nextDueAt = new Date(now.getTime() + state.settings.timedActivityRefreshIntervalMinutes * 60_000).toISOString();
-    await patchSession({
-      activeRunId: undefined,
-      enabledAt: claimed.enabledAt ?? runStartedAt,
-      lastScopeMode: state.settings.timedActivityRefreshScopeMode,
-      noTargetAt: runStartedAt,
-      noTargetMessage: "没有启用规则",
-      nextDueAt,
-      pendingDue: false,
-      pausedReason: undefined,
-      pausedMessage: undefined
-    });
-    localRefreshInFlightRef.current = false;
-    return;
-  }
-
-  const runId = `timed-activity:${now.getTime()}:${Math.random().toString(36).slice(2)}`;
-  const aggregateRun = createTimedActivityAggregateRun(state, scopes, runId, runStartedAt, trigger);
-  await patchSession({
-    activeRunId: runId,
-    enabledAt: claimed.enabledAt ?? runStartedAt,
-    lastStartedAt: runStartedAt,
-    lastScopeMode: state.settings.timedActivityRefreshScopeMode,
-    pendingDue: false,
-    pausedReason: undefined,
-    pausedMessage: undefined,
-    noTargetMessage: undefined
-  });
+  let runId: string | undefined;
+  let retryBegin = false;
+  let finished = false;
+  const finish = async (outcome: DredgeRunOutcome, message?: string, reason?: TimedActivityRefreshSession["pausedReason"]) => {
+    if (!runId || finished || signal.aborted) return;
+    const response = await wait(sendCommand<TimedActivityRefreshSession>({ type: "finishDredgeRun", runId, outcome, message, reason }));
+    if (!response.ok) throw new Error(response.error);
+    finished = true;
+  };
   try {
+    const begun = await wait(sendCommand<BeginDredgeRunResult>({ type: "beginDredgeRun", surfaceId, trigger }).then((response) => {
+      // An unmounted surface must release a round even if its begin reply arrives late.
+      if (signal.aborted && response.ok && response.data.runId) void sendCommand({ type: "finishDredgeRun", runId: response.data.runId, outcome: "cancel" });
+      return response;
+    }));
+    if (!begun.ok) { retryBegin = true; reportManualStatus(begun.error); return; }
+    const { state, scopes, startedAt: runStartedAt } = begun.data;
+    runId = begun.data.runId;
+    attempt.runId = runId;
+    if (!runId || !runStartedAt) { reportManualStatus(DREDGE_REFRESH_UNAVAILABLE_MESSAGE); return; }
+    if (shouldRun && !shouldRun()) { await finish("cancel"); return; }
+    const aggregateRun = createTimedActivityAggregateRun(state, scopes, runId, runStartedAt, trigger);
     for (const [scopeIndex, scope] of scopes.entries()) {
       onAggregateProgress?.(aggregateProgressStateForScope(aggregateRun, scopeIndex, 0, new Date().toISOString()));
-      const response = await refresh(scope, runId, trigger);
-      if (!(await timedRunStillActive(patchSession, runId))) return;
+      const response = await wait(refresh(scope, runId, trigger));
+      if (!(await wait(timedRunStillActive(patchSession, runId)))) return;
       if (response && !response.ok) {
         reportManualStatus(response.error);
         if (isBusyRefreshError(response.error)) {
-          await patchTimedActivityBusy(patchSession);
+          await finish("busy");
           return;
         }
         const reason = isTimedActivityPauseReason(response.reason) ? response.reason : "unavailable";
-        await patchTimedActivityFailure(patchSession, response.error, reason);
+        await finish("failure", response.error, reason);
         return;
       }
       const lastSync = response?.ok ? response.data.lastSync : undefined;
       if (lastSync && !lastSync.ok && isBusyRefreshError(lastSync.message)) {
         reportManualStatus(lastSync.message);
-        await patchTimedActivityBusy(patchSession);
+        await finish("busy");
         return;
       }
       if (lastSync && !lastSync.ok && isTimedActivityPauseReason(lastSync.reason)) {
         reportManualStatus(lastSync.message);
-        await patchTimedActivityFailure(patchSession, lastSync.message, lastSync.reason);
+        await finish("failure", lastSync.message, lastSync.reason);
         return;
       }
       onAggregateProgress?.(
         aggregateProgressStateForScope(aggregateRun, scopeIndex, aggregateRun.scopeTotals[scopeIndex] ?? 0, new Date().toISOString())
       );
     }
-    if (!(await timedRunStillActive(patchSession, runId))) return;
+    if (!(await wait(timedRunStillActive(patchSession, runId)))) return;
     if (deriveTimedActivityRefreshScopes(state, "rules").length > 0) {
-      const advanceResponse = await completeRuleDerivedLaoFindsDredge(runStartedAt, scopes, trigger);
+      const advanceResponse = await wait(sendCommand<AppState>({ type: "completeRuleDerivedLaoFindsDredge", startedAt: runStartedAt, scopes, trigger, runId }));
       if (advanceResponse && !advanceResponse.ok) {
         reportManualStatus(advanceResponse.error);
-        await patchTimedActivityFailure(patchSession, advanceResponse.error, "unavailable");
+        await finish("failure", advanceResponse.error, "unavailable");
         return;
       }
     }
-    const finishedAt = new Date().toISOString();
-    await patchSession({
-      activeRunId: undefined,
-      lastFinishedAt: finishedAt,
-      nextDueAt: new Date(Date.parse(finishedAt) + state.settings.timedActivityRefreshIntervalMinutes * 60_000).toISOString(),
-      pendingDue: false,
-      pausedReason: undefined,
-      pausedMessage: undefined,
-      noTargetMessage: undefined
-    });
+    await finish("success");
     reportManualStatus(null);
+  } catch (error) {
+    if (signal.aborted) return;
+    const message = error instanceof Error ? error.message : "打捞异常中断。";
+    retryBegin = !runId;
+    reportManualStatus(message);
+    await finish("failure", message, "unavailable").catch(() => undefined);
   } finally {
-    onAggregateProgress?.(null);
-    localRefreshInFlightRef.current = false;
+    // Cleanup never waits for a lost message and only targets this backend round.
+    if (runId && !finished) void sendCommand({ type: "finishDredgeRun", runId, outcome: "cancel" }).catch(() => undefined);
+    if (attemptRef.current === attempt) {
+      attemptRef.current = null;
+      onAggregateProgress?.(null);
+      localRefreshInFlightRef.current = false;
+      onSettled?.(retryBegin);
+    }
   }
 }
 
-function manualDredgeClaimFailureMessage(session: TimedActivityRefreshSession, surfaceId: string) {
-  if (!session.visibleSurfaces[surfaceId]) return "插件侧栏还没准备好，请稍后再试。";
-  if (session.controllerSurfaceId && session.controllerSurfaceId !== surfaceId) return "另一个插件侧栏正在打捞，请稍后再试。";
-  if (session.pausedMessage) return session.pausedMessage;
-  return "暂时无法开始打捞，请稍后再试。";
-}
-
-async function clearTimedActivityControllerLease(patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>) {
-  await patchSession({
-    controllerSurfaceId: undefined,
-    controllerClaimedAt: undefined,
-    controllerHeartbeatAt: undefined
+function waitForDredgeResult<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException("打捞已停止", "AbortError"));
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(new DOMException("打捞已停止", "AbortError"));
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
 }
 
 async function timedRunStillActive(patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>, runId: string) {
   const latest = await patchSession({});
   return latest.activeRunId === runId;
-}
-
-async function patchTimedActivityFailure(
-  patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>,
-  message: string,
-  reason: TimedActivityRefreshSession["pausedReason"] = "unavailable"
-) {
-  const failureAt = new Date().toISOString();
-  await patchSession({
-    activeRunId: undefined,
-    lastFailureAt: failureAt,
-    pausedReason: reason,
-    pausedMessage: message,
-    pendingDue: false
-  });
-}
-
-async function patchTimedActivityBusy(patchSession: (patch: Partial<TimedActivityRefreshSession>) => Promise<TimedActivityRefreshSession>) {
-  await patchSession({
-    activeRunId: undefined,
-    nextDueAt: new Date(Date.now() + TIMED_ACTIVITY_BUSY_RETRY_DELAY_MS).toISOString(),
-    pendingDue: true
-  });
 }
 
 function markTimedActivityPending(
@@ -1873,7 +1807,7 @@ function markTimedActivityPending(
 
 function deriveTimedActivityDueAt(session: TimedActivityRefreshSession, intervalMs: number, now = Date.now()) {
   const nextDue = parseTimestamp(session.nextDueAt);
-  if (session.pendingDue && nextDue !== undefined) return nextDue;
+  if ((session.pendingDue || session.noTargetAt) && nextDue !== undefined) return nextDue;
   const lastFinished = parseTimestamp(session.lastFinishedAt);
   if (lastFinished !== undefined) return lastFinished + intervalMs;
   if (nextDue !== undefined) return nextDue;
@@ -1892,7 +1826,7 @@ function isBusyRefreshError(message: string) {
 }
 
 function isTimedActivityPauseReason(reason: unknown): reason is NonNullable<TimedActivityRefreshSession["pausedReason"]> {
-  return reason === "challenge" || reason === "blocked" || reason === "rate_limited" || reason === "unavailable" || reason === "network_error";
+  return reason === "challenge" || reason === "blocked" || reason === "rate_limited" || reason === "unavailable" || reason === "network_error" || reason === "timeout";
 }
 
 
@@ -1978,6 +1912,8 @@ function RefreshButtonContent({
 
 
 function AddFriendModal({
+  restoreFocusRef,
+  localOverlay = false,
   candidates,
   currentAccount,
   friends,
@@ -1996,6 +1932,8 @@ function AddFriendModal({
   status,
   tooltipPortalTarget
 }: {
+  restoreFocusRef: React.RefObject<HTMLElement | null>;
+  localOverlay?: boolean;
   candidates: ReturnType<typeof deriveFollowedCandidates>;
   currentAccount?: Username;
   friends: ReturnType<typeof deriveFriendList>;
@@ -2015,10 +1953,12 @@ function AddFriendModal({
   tooltipPortalTarget?: Element | DocumentFragment;
 }) {
   const statusAction = status ? repairActionForStatus(status, onRepairPageScript, onOpenLinuxDoHome) : null;
+  const dialogRef = useModalKeyboardFocus({ onKeyboardClose: onClose, restoreFocusRef, initialFocusSelector: "input" });
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onClose}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="followed-title" onClick={(event) => event.stopPropagation()}>
+    <OverlayPortal local={localOverlay}><div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="followed-title" onClick={(event) => event.stopPropagation()}>
+        <OverlayScope>
         <div className="modal-head">
           <div>
             <p className="eyebrow">管理</p>
@@ -2085,8 +2025,9 @@ function AddFriendModal({
             tooltipPortalTarget={tooltipPortalTarget}
           />
         </section>
+        </OverlayScope>
       </section>
-    </div>
+    </div></OverlayPortal>
   );
 }
 

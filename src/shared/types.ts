@@ -1,3 +1,7 @@
+import type { TimedActivityRefreshSession } from "../storage/timedActivityRefreshSessionStorage";
+import type { DredgeExpression } from "../domain/dredgeExpression";
+export type { DredgeExpression } from "../domain/dredgeExpression";
+
 export type Username = string;
 
 export interface FollowedUser {
@@ -45,7 +49,7 @@ export type ActivityKindFilter = "all" | ActivityRefreshKind;
 export type ActivityRefreshRequestKind = ActivityRefreshKind | "user_actions";
 export type ActivitySource = "user_actions" | "boosts" | "reactions";
 export type TimedActivityRefreshScopeMode = "rules" | "all";
-export type RequestStatsFamily = "account" | "following" | "profile" | "activity" | "avatar";
+export type RequestStatsFamily = "account" | "following" | "profile" | "activity" | "avatar" | "emoji";
 
 export type UiSceneTab = "friends" | "feed" | "finds";
 
@@ -88,6 +92,7 @@ export interface ActivityItem {
   categoryId?: number;
   reactionValue?: string;
   boostText?: string;
+  displayText?: Partial<Record<"title" | "topicTitle" | "excerpt" | "boostText", string>>;
   truncated?: boolean;
   deleted?: boolean;
   hidden?: boolean;
@@ -142,18 +147,36 @@ export interface RequestStatsState {
 
 export type DredgeRuleMode = "allow" | "block";
 
+export interface DredgeRuleCase {
+  id: string;
+  kind: ActivityRefreshKind;
+  expression: DredgeExpression | null;
+}
+
 export interface DredgeRule {
-  schemaVersion: 2;
+  schemaVersion: 4;
   id: string;
   name: string;
   enabled: boolean;
   mode: DredgeRuleMode;
   usernames: "all" | Username[];
-  kinds: ActivityRefreshKind[];
-  patterns: string[];
+  cases: DredgeRuleCase[];
   createdAt: string;
   updatedAt: string;
 }
+
+export type LegacyDredgeRuleV3 = Omit<DredgeRule, "schemaVersion" | "cases"> & {
+  schemaVersion: 3;
+  kinds: ActivityRefreshKind[];
+  expression: DredgeExpression | null;
+};
+export type LegacyDredgeRule = Omit<LegacyDredgeRuleV3, "schemaVersion" | "expression"> & { schemaVersion: 2; patterns: string[] };
+export type DredgeRuleInput = Partial<Omit<DredgeRule, "schemaVersion">> & {
+  schemaVersion?: 2 | 3 | 4;
+  patterns?: string[];
+  kinds?: ActivityRefreshKind[];
+  expression?: DredgeExpression | null;
+};
 
 export interface LaoFindsItem {
   id: string;
@@ -166,17 +189,20 @@ export interface LaoFindsItem {
 }
 
 export type SiteDataTaskTrigger = "manual" | "timed";
-export type SiteDataTaskRetiredReason = "timed_disabled";
+export type SiteDataTaskRetiredReason = "timed_disabled" | "user_cancelled";
 
 interface BaseSiteDataTaskProgress {
   taskId: string;
-  status: "running" | "success" | "error";
+  status: "running" | "success" | "error" | "cancelled";
   trigger?: SiteDataTaskTrigger;
   timedRunId?: string;
   retiredReason?: SiteDataTaskRetiredReason;
   completed: number;
   total: number;
   currentLabel?: string;
+  requestStartedAt?: string;
+  cancellationWarning?: string;
+  phase?: "request" | "notifications";
   source?: RefreshSource;
   startedAt: string;
   updatedAt: string;
@@ -249,7 +275,7 @@ export interface AppState {
 }
 
 export interface ConfigExportFile {
-  schemaVersion: 1;
+  schemaVersion: 3;
   source: "linuxdo-friends";
   exportedAt: string;
   friends: Record<Username, FriendUser>;
@@ -417,6 +443,8 @@ export type RefreshFailureReason =
   | "rate_limited"
   | "challenge"
   | "network_error"
+  | "cancelled"
+  | "timeout"
   | "invalid_response";
 
 export type RefreshResult =
@@ -433,7 +461,32 @@ export interface RefreshFailureResult {
 
 export type RefreshSource = "direct_fetch" | "existing_tab" | "manual";
 
+export type DredgeRunOutcome = "success" | "failure" | "busy" | "cancel";
+export interface BeginDredgeRunResult {
+  runId?: string;
+  startedAt?: string;
+  scopes: ActivityRefreshScope[];
+  state: AppState;
+  session: TimedActivityRefreshSession;
+}
+export interface StopActivityRefreshResult {
+  state: AppState;
+  session: TimedActivityRefreshSession;
+  progress: SiteDataTaskProgress | null;
+  stopped: boolean;
+  message: string;
+}
+export type TimedActivitySessionCommand =
+  | { type: "timedActivitySession"; operation: "read" }
+  | { type: "timedActivitySession"; operation: "register" | "unregister" | "claim"; surfaceId: string }
+  | { type: "timedActivitySession"; operation: "patch"; patch: { pendingDue?: boolean; nextDueAt?: string } };
+
 export type BackgroundCommand =
+  | TimedActivitySessionCommand
+  | { type: "beginDredgeRun"; surfaceId: string; trigger: SiteDataTaskTrigger }
+  | { type: "stopActivityRefresh"; runId?: string; taskId?: string }
+  | { type: "finishDredgeRun"; runId: string; outcome: DredgeRunOutcome; message?: string; reason?: TimedActivityRefreshSession["pausedReason"] }
+  | { type: "setDredgeRuleEnabled"; id: string; enabled: boolean }
   | { type: "getState" }
   | { type: "identifyCurrentAccount" }
   | { type: "seedFollowedUser"; user: FollowedUserInput }
@@ -445,10 +498,10 @@ export type BackgroundCommand =
   | { type: "syncFollowedUsers" }
   | { type: "refreshFriendProfiles"; usernames?: Username[] }
   | { type: "refreshFriendActivity"; usernames?: Username[]; scope?: ActivityRefreshScope; trigger?: SiteDataTaskTrigger; timedRunId?: string }
-  | { type: "upsertDredgeRule"; rule: Partial<DredgeRule> & { id?: string } }
+  | { type: "upsertDredgeRule"; rule: DredgeRuleInput }
   | { type: "removeDredgeRule"; id: string }
   | { type: "resetLaoFindsStartedAt" }
-  | { type: "completeRuleDerivedLaoFindsDredge"; startedAt: string; scopes: ActivityRefreshScope[]; trigger: SiteDataTaskTrigger }
+  | { type: "completeRuleDerivedLaoFindsDredge"; runId?: string; startedAt: string; scopes: ActivityRefreshScope[]; trigger: SiteDataTaskTrigger }
   | { type: "markLaoFindsItemRead"; id: string; read: boolean }
   | { type: "archiveLaoFindsItem"; id: string; archived: boolean }
   | { type: "deleteLaoFindsItem"; id: string }
@@ -456,6 +509,15 @@ export type BackgroundCommand =
   | { type: "cacheAvatars"; usernames?: Username[] }
   | { type: "getSiteDataProgress" }
   | { type: "getPageScriptStatus" }
+  | { type: "getEmojiCatalog" }
+  | { type: "getCachedEmojiImage"; name: string; url?: string }
+  | { type: "getEmojiImageProgress" }
+  | { type: "prioritizeEmojiImages"; urls: string[] }
+  | { type: "startEmojiImageCache" }
+  | { type: "retryEmojiImageCache" }
+  | { type: "pauseEmojiImageCache" }
+  | { type: "clearEmojiImageCache" }
+  | { type: "refreshEmojiCatalog"; force?: boolean }
   | { type: "getUpdateCheck" }
   | { type: "checkForUpdates"; force?: boolean }
   | { type: "getCloudArchiveLocalState" }
@@ -500,16 +562,25 @@ export interface VisibleFriend {
   activity?: FriendActivitySummary;
 }
 
+export type ContentScriptEmojiImageCommand =
+  | { type: "linuxdoFriends.extractEmojiImage"; url: string; requestId: string }
+  | { type: "linuxdoFriends.cancelEmojiImage"; requestId: string };
+
 export type ContentScriptCommand =
+  | ContentScriptEmojiImageCommand
+  | { type: "linuxdoFriends.getPageStatus" }
+  | { type: "linuxdoFriends.extractEmojis" }
   | { type: "linuxdoFriends.extractCurrentAccount" }
   | { type: "linuxdoFriends.extractFollowing" }
   | { type: "linuxdoFriends.extractProfile"; username: Username }
   | {
       type: "linuxdoFriends.extractActivity";
       username: Username;
+      requestId?: string;
       kind?: ActivityKindFilter | "user_actions";
       step?: { kind: ActivityRefreshRequestKind; path: string };
     }
+  | { type: "linuxdoFriends.cancelActivityRequest"; requestId: string }
   | { type: "linuxdoFriends.extractAvatar"; username: Username; avatarUrl: string }
   | { type: "linuxdoFriends.navigateInPage"; url: string };
 
@@ -528,9 +599,17 @@ export type ContentScriptFollowingResponse =
   | ({ ok: true; username: Username; users: FollowedUserInput[] } & ContentScriptRequestStats)
   | ContentScriptFailureResponse;
 
-export type ContentScriptActivityResponse =
+export type ContentScriptActivityResponse = (
   | ({ ok: true; activity: FriendActivitySummary } & ContentScriptRequestStats)
-  | ContentScriptFailureResponse;
+  | ContentScriptFailureResponse
+) & { requestId?: string; cancellationSupported?: boolean };
+
+export interface ContentScriptActivityCancelResponse {
+  ok: true;
+  requestId: string;
+  cancelled: boolean;
+  cancellationSupported?: boolean;
+}
 
 export type ContentScriptProfileResponse =
   | ({ ok: true; profile: FriendProfileSummary } & ContentScriptRequestStats)
@@ -544,7 +623,31 @@ export type ContentScriptNavigationResponse =
   | { ok: true; url: string }
   | ContentScriptFailureResponse;
 
+export type ContentScriptEmojiResponse =
+  | ({ ok: true; catalog: unknown } & ContentScriptRequestStats)
+  | (ContentScriptFailureResponse & { retryAfterMs?: number });
+
+export type ContentScriptEmojiImageResponse =
+  | ({ ok: true; requestId: string; url: string; dataUrl: string; contentType: string; byteLength: number } & ContentScriptRequestStats)
+  | (ContentScriptFailureResponse & { requestId: string; retryAfterMs?: number });
+
+export interface ContentScriptEmojiImageCancelResponse {
+  ok: true;
+  requestId: string;
+  cancelled: boolean;
+}
+
+export interface ContentScriptPageStatusResponse {
+  ok: true;
+  page: Omit<ContentScriptHeartbeatMessage, "type">;
+}
+
 export type ContentScriptResponse =
+  | ContentScriptActivityCancelResponse
+  | ContentScriptPageStatusResponse
+  | ContentScriptEmojiImageResponse
+  | ContentScriptEmojiImageCancelResponse
+  | ContentScriptEmojiResponse
   | ContentScriptCurrentAccountResponse
   | ContentScriptFollowingResponse
   | ContentScriptActivityResponse

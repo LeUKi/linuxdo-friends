@@ -1,0 +1,46 @@
+.dredge-rule-tester { border-top: 1px solid var(--border-muted); padding-top: 12px; min-width: 0; }
+.dredge-rule-tester-toggle { font-weight: 600; }
+.dredge-rule-test-panel { display: grid; gap: 12px; padding-top: 12px; min-width: 0; }
+.dredge-rule-test-note { color: var(--text-muted); font-size: 12px; line-height: 1.5; margin: 0; }
+.dredge-rule-test-source { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.dredge-rule-test-samples { display: grid; gap: 8px; min-width: 0; }
+.dredge-rule-test-sample-list { height: 216px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; position: relative; overscroll-behavior: contain; }
+.dredge-rule-test-sample-space { position: relative; }
+.dredge-rule-test-sample { position: absolute; inset-inline: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--border-muted); box-sizing: border-box; }
+.dredge-rule-test-sample span, .dredge-rule-test-sample time { color: var(--text-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dredge-rule-test-sample strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dredge-rule-test-sample[aria-selected="true"] { background: var(--accent-soft); }
+.dredge-rule-test-sample-list:focus .dredge-rule-test-sample.is-active { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.dredge-rule-test-snapshot { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px; border-radius: 8px; background: var(--surface-muted); font-size: 12px; overflow-wrap: anywhere; }
+.dredge-rule-test-snapshot > div { display: grid; gap: 4px; min-width: 0; }
+.dredge-rule-test-snapshot span:last-child { white-space: pre-wrap; max-height: 100px; overflow: auto; }
+.dredge-rule-test-snapshot button { white-space: nowrap; }
+.dredge-rule-test-manual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dredge-rule-test-manual label { display: grid; gap: 5px; font-size: 12px; min-width: 0; }
+.dredge-rule-test-manual input, .dredge-rule-test-manual select, .dredge-rule-test-manual textarea, .dredge-rule-test-samples > input { min-width: 0; width: 100%; min-height: 36px; box-sizing: border-box; }
+.dredge-rule-test-wide { grid-column: 1 / -1; }
+.dredge-rule-test-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dredge-rule-test-actions > span { color: var(--text-muted); font-size: 12px; }
+.dredge-rule-test-error { color: var(--danger); font-size: 13px; margin: 0; }
+.dredge-rule-test-stale { color: var(--warning-text); margin: 0 0 8px; font-size: 12px; }
+.dredge-rule-test-result { border: 1px solid var(--border); border-radius: 8px; padding: 12px; font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.dredge-rule-test-result.is-stale { border-color: var(--warning); }
+.dredge-rule-test-scope { padding-left: 20px; margin: 8px 0; }
+.dredge-rule-test-cases ol { display: grid; gap: 8px; padding-left: 20px; margin: 8px 0 0; }
+.dredge-rule-test-cases li { display: grid; gap: 4px; }
+.dredge-rule-test-cases li > span { color: var(--text-muted); }
+.dredge-rule-test-all-text { font-size: 12px; min-width: 0; }
+.dredge-rule-test-all-text pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; margin-bottom: 0; }
+.dredge-rule-test-trace { min-width: 0; }
+.dredge-rule-test-trace summary { cursor: pointer; padding-block: 5px; }
+.dredge-rule-test-trace-value { margin-left: 10px; color: var(--text-muted); white-space: pre-wrap; }
+.dredge-rule-test-trace-children { margin-left: 8px; border-left: 1px solid var(--border-muted); padding-left: 10px; }
+.dredge-rule-test-trace-leaf { padding-block: 5px; }
+.dredge-rule-test-trace.is-skipped { opacity: .65; }
+@media (max-width: 480px) {
+  .dredge-rule-test-source { align-items: flex-start; flex-direction: column; }
+  .dredge-rule-test-snapshot { flex-direction: column; }
+  .dredge-rule-test-manual { grid-template-columns: minmax(0, 1fr); }
+  .dredge-rule-test-result { padding: 8px; }
+  .dredge-rule-test-trace-children { margin-left: 3px; padding-left: 6px; }
+}

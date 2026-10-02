@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import type { RequestStatsDayView, RequestStatsHourView, RequestStatsView } from "../domain/requestStats";
 import { classNames } from "./classNames";
+import { useAnchoredLayer } from "../app/FloatingLayer";
 import { SettingsCard } from "./SettingsCard";
 
 export function RequestStatsSettingsPanel({ view }: { view: RequestStatsView }) {
@@ -78,28 +80,66 @@ function RequestStatsBarChart({
           const key = "hour" in item ? item.hour : item.date;
           const itemLabel = `${item.label}：${item.total}`;
           const axisLabel = chartAxisLabel(item, density);
-          return (
-            <div
-              className={classNames("request-stats-bar-item", item.total === 0 && "is-zero")}
-              key={key}
-              role="listitem"
-              aria-label={itemLabel}
-              tabIndex={0}
-            >
-              <span className={classNames("request-stats-bar-tooltip")} aria-hidden="true">
-                {itemLabel}
-              </span>
-              <span className={classNames("request-stats-bar-value")}>{item.total}</span>
-              <span className={classNames("request-stats-bar-track")} aria-hidden="true">
-                <span className={classNames("request-stats-bar-fill")} style={{ height: `${height}%` }} />
-              </span>
-              <span className={classNames("request-stats-bar-label")} aria-hidden={axisLabel ? undefined : "true"}>
-                {axisLabel}
-              </span>
-            </div>
-          );
+          return <RequestStatsBarItem axisLabel={axisLabel} height={height} itemLabel={itemLabel} key={key} total={item.total} />;
         })}
       </div>
+    </div>
+  );
+}
+
+function RequestStatsBarItem({
+  axisLabel,
+  height,
+  itemLabel,
+  total
+}: {
+  axisLabel: string;
+  height: number;
+  itemLabel: string;
+  total: number;
+}) {
+  const [tooltipVisible, setTooltipVisible] = useState(false);
+  const layer = useAnchoredLayer({
+    open: tooltipVisible,
+    onOpenChange: setTooltipVisible,
+    placement: "top",
+    gap: 8,
+    maxWidth: 180,
+    manageFocus: false
+  });
+
+  return (
+    <div
+      className={classNames("request-stats-bar-item", total === 0 && "is-zero")}
+      ref={layer.refs.setReference}
+      role="listitem"
+      aria-label={itemLabel}
+      tabIndex={0}
+      onBlur={() => setTooltipVisible(false)}
+      onFocus={() => setTooltipVisible(true)}
+      onMouseEnter={() => setTooltipVisible(true)}
+      onMouseLeave={() => setTooltipVisible(false)}
+    >
+      {tooltipVisible && layer.portalTarget
+        ? createPortal(
+            <span
+              className={classNames("request-stats-bar-tooltip")}
+              ref={layer.refs.setFloating}
+              style={{ ...layer.floatingStyles, pointerEvents: "none", overflow: "visible" }}
+              aria-hidden="true"
+            >
+              {itemLabel}
+            </span>,
+            layer.portalTarget
+          )
+        : null}
+      <span className={classNames("request-stats-bar-value")}>{total}</span>
+      <span className={classNames("request-stats-bar-track")} aria-hidden="true">
+        <span className={classNames("request-stats-bar-fill")} style={{ height: `${height}%` }} />
+      </span>
+      <span className={classNames("request-stats-bar-label")} aria-hidden={axisLabel ? undefined : "true"}>
+        {axisLabel}
+      </span>
     </div>
   );
 }

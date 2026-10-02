@@ -1,0 +1,17 @@
+.emoji-value-input { display: flex; align-items: center; min-width: 0; width: 100%; min-height: 40px; gap: 7px; padding-left: 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.emoji-value-input:focus-within { outline: 2px solid var(--accent-border); outline-offset: 1px; }
+.emoji-value-input > input { flex: 1; width: 0; min-width: 0; min-height: 38px; padding: 6px 0; border: none; border-radius: 0; background: transparent; outline: none; box-shadow: none; }
+.emoji-value-input > .emoji-value-toggle { display: inline-flex; align-items: center; justify-content: center; align-self: stretch; flex: 0 0 36px; min-width: 36px; min-height: 38px; margin: 0; padding: 0; border: none; border-left: 1px solid var(--border); border-radius: 0 6px 6px 0; background: transparent; }
+.emoji-value-toggle:hover:not(:disabled) { background: var(--accent-soft); }
+.emoji-value-thumbnail, .emoji-value-empty { display: inline-flex; justify-content: center; align-items: center; flex: 0 0 24px; width: 24px; min-width: 24px; height: 24px; min-height: 24px; color: var(--text-muted); }
+.emoji-value-thumbnail img { width: 24px; height: 24px; object-fit: contain; }
+.emoji-value-thumbnail .emoji-local-placeholder { min-width: 0; width: 24px; overflow: hidden; padding: 0; text-align: center; }
+.emoji-value-popover { z-index: 40; display: flex; width: min(560px, var(--overlay-available-width, calc(100vw - 16px))); max-width: calc(100vw - 16px); max-height: min(510px, var(--overlay-available-height, calc(100dvh - 16px))); min-width: 0; overflow: hidden; border-radius: 8px; box-shadow: 0 8px 28px var(--shadow); }
+.emoji-value-popover > .emoji-picker-panel { max-height: inherit; grid-template-rows: auto minmax(0, 1fr) auto; box-sizing: border-box; }
+.emoji-value-popover .emoji-picker-body { min-height: 0; }
+.emoji-value-popover .emoji-picker-viewport { height: 280px; min-height: 0; max-height: 100%; }
+.emoji-value-popover .emoji-picker-preview { max-height: 100%; }
+@container emoji-picker (max-width: 420px) {
+  .emoji-value-popover .emoji-picker-viewport { height: 210px; }
+  .emoji-value-popover .emoji-picker-preview { max-height: 110px; }
+}
