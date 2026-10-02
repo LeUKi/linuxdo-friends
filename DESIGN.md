@@ -64,7 +64,7 @@
 
 ## Responsive behavior
 
-- Side-panel header: Keep the brand and version together in a stable left column and status controls in a shrinkable right column. The dredging capsule and Stop button share a 28px action row; stop errors and page cancellation warnings occupy their own full-width row before the tabs. At less than 320px of available content width, stack the header explicitly. Empty feedback consumes no space. These header rules do not alter the in-page or settings header.
+- Side-panel header: Keep the brand and version together in a stable left column and status controls in a shrinkable right column. The dredging capsule and Stop button share a 28px action row that fits its content, aligns right, and shrinks within the available width; short statuses do not stretch to fill the row. Stop errors and page cancellation warnings occupy their own full-width row before the tabs. At less than 320px of available content width, stack the header explicitly. Empty feedback consumes no space. These header rules do not alter the in-page or settings header.
 - Supported breakpoints/devices: Chrome side panel width, full options page desktop width, narrow browser windows, linux.do desktop hover, and touch-capable devices.
 - Layout adaptations: Long Chinese text, continuous English, emoji, and long URLs stay within the configured surface width and use single-line ellipsis in preview. Topic notes must not change floor-header height.
 - Touch/hover differences: Desktop hover and keyboard focus can show overflow text, and editable note pencils always show an existing note in full. Touching an editable pencil opens the editor directly; other touch previews open full text on tap and close on outside tap or Escape.
