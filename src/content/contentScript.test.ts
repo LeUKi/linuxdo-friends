@@ -322,6 +322,62 @@ describe("content script friend markers", () => {
     await vi.waitFor(() => expect(document.querySelectorAll(".linuxdo-friends-post-note")).toHaveLength(0));
   });
 
+  it("reconciles a topic rebuild in the same turn as marking without repeating its own mutations", async () => {
+    vi.useFakeTimers();
+    const state = updateFriend(
+      addFriendFromProfile(defaultAppState, {
+        username: "Neil",
+        name: "Neo",
+        refreshedAt: "2026-06-28T00:00:00.000Z"
+      }),
+      "neil",
+      { note: "及时更新备注" }
+    );
+    window.history.replaceState({}, "", "/t/storage-talk/42");
+    document.body.innerHTML = `${topicPostFixture("post_1", "neil", "Neo")}
+      <aside class="user-card" data-username="neil">
+        <div class="names"><a class="name" href="/u/neil">Neo</a></div>
+        <ul class="usercard-controls"><li><button class="btn">关注</button></li></ul>
+      </aside>`;
+    vi.stubGlobal("chrome", {
+      runtime: {
+        sendMessage: vi.fn(async (message: unknown) => isHeartbeatMessage(message) ? { ok: true } : { ok: true, data: state }),
+        onMessage: { addListener: vi.fn() }
+      },
+      storage: {
+        local: createMockLocalStorage(),
+        onChanged: { addListener: vi.fn() }
+      }
+    });
+    try {
+      const { markFriends } = await import("./contentScript");
+      await vi.advanceTimersByTimeAsync(250);
+
+      markFriends(state);
+      const detachedHost = document.querySelector<HTMLElement>("#post_1 .linuxdo-friends-post-note");
+      document.querySelector("#post_1 .topic-meta-data")?.replaceWith(topicPostMetaFixture("neil", "Neo"));
+      // Deliver the external rebuild before any zero-delay suppression timer.
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(250);
+
+      const replacementHost = document.querySelector("#post_1 .linuxdo-friends-post-note");
+      expect(replacementHost).not.toBeNull();
+      expect(replacementHost).not.toBe(detachedHost);
+      expect(detachedHost?.shadowRoot?.querySelector(".mock-note-preview")).toBeNull();
+
+      const marker = document.querySelector("#post_1 .linuxdo-friends-name-mark");
+      const actionIcon = document.querySelector(".user-card .linuxdo-friends-profile-action > span");
+      expect(marker).not.toBeNull();
+      expect(actionIcon).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(document.querySelector("#post_1 .linuxdo-friends-name-mark")).toBe(marker);
+      expect(document.querySelector(".user-card .linuxdo-friends-profile-action > span")).toBe(actionIcon);
+      expect(document.querySelector("#post_1 .linuxdo-friends-post-note")).toBe(replacementHost);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("detects explicit page theme signals before rendered background fallback", async () => {
     document.documentElement.dataset.theme = "dark";
     document.body.style.backgroundColor = "rgb(255, 255, 255)";

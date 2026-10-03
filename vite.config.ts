@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { createManifest, getTargetBrowser, getTargetOutDir } from "./scripts/manifest.mjs";
 import { validateBundledEmoji } from "./scripts/validate-bundled-emoji.mjs";
+import { createThirdPartyNotices } from "./scripts/third-party-notices.mjs";
 
 const isWatchMode = process.argv.includes("--watch") || process.argv.includes("-w");
 const targetBrowser = getTargetBrowser();
@@ -25,6 +26,8 @@ export default defineConfig({
         mkdirSync(resolve(__dirname, outDir), { recursive: true });
         cpSync(resolve(__dirname, "public/icons"), resolve(__dirname, outDir, "icons"), { recursive: true });
         cpSync(resolve(__dirname, "public/emoji"), resolve(__dirname, outDir, "emoji"), { recursive: true });
+        cpSync(resolve(__dirname, "LICENSE"), resolve(__dirname, outDir, "LICENSE"));
+        writeFileSync(resolve(__dirname, outDir, "THIRD_PARTY_NOTICES.txt"), createThirdPartyNotices(__dirname));
         writeFileSync(
           join(resolve(__dirname, outDir), "manifest.json"),
           `${JSON.stringify(createManifest(targetBrowser), null, 2)}\n`

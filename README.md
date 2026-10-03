@@ -11,6 +11,9 @@
 - 管理佬朋友列表，支持手动添加、从已关注列表快速添加，以及为已有佬朋友维护本地优先备注。
 - 查看好友最近状态，例如最后发帖和最后活动。
 - 查看佬友圈动态，支持按用户和活动类型筛选。
+- 按话题、回复、Boost、回应、点赞组织打捞条件组，支持可视化／代码编辑、拖拽排序和本地规则验证。
+- 佬友圈与佬有料使用虚拟列表，切换页面时保留当前会话的阅读位置。
+- 内置表情图片供离线浏览，目录更新后只补充缺失版本；头像更新按完整来源地址匹配，并对失败请求限速与冷却。
 - 在 linux.do 页面内集成入口，并支持浏览器侧栏视图。
 - 数据优先保存在本地浏览器扩展存储中。
 - 可选云存档会把可迁移配置备份到 `linuxdo-cloud-save.lafish.workers.dev`，包括佬朋友及其备注、打捞规则、请求统计、设置，以及已配置的 Telegram Bot Token / Chat ID。
@@ -18,6 +21,8 @@
 - GitHub Release 更新检查会在扩展界面打开时使用 12 小时缓存并按需请求 GitHub API；Firefox 会先取得对应的可选数据授权。失败时可回退到 `github-api.lafish.workers.dev` 镜像。
 
 更多发布和隐私披露见 [隐私政策](./docs/privacy-policy.md)、[Chrome Web Store 提交说明](./docs/chrome-web-store-submission.md) 与 [Firefox AMO 提交说明](./docs/firefox-addon-submission.md)。
+
+本次版本变更见 [v1.6.0 发布说明](./docs/releases/v1.6.0.md)。
 
 ## 开发
 
@@ -61,8 +66,8 @@ npm run typecheck
 
 ```bash
 npm run build
-npm run package:chrome -- --name linuxdo-friends-v1.5.2-chrome.zip
-npm run package:firefox -- --name linuxdo-friends-v1.5.2-firefox.zip
+npm run package:chrome -- --name linuxdo-friends-v1.6.0-chrome.zip
+npm run package:firefox -- --name linuxdo-friends-v1.6.0-firefox.zip
 ```
 
 zip 会输出到 `packages/`，并且 `manifest.json` 位于压缩包顶层。
@@ -81,19 +86,19 @@ Chrome 和 Firefox 的最终 `manifest.json` 会在构建时由 `package.json` �
 可以用脚本统一修改：
 
 ```bash
-npm run set-version -- 1.5.2
+npm run set-version -- 1.6.0
 ```
 
 脚本也接受带 `v` 的写法：
 
 ```bash
-npm run set-version -- v1.5.2
+npm run set-version -- v1.6.0
 ```
 
 校验 tag、包版本和生成 manifest 版本：
 
 ```bash
-node scripts/verify-version.mjs --tag=v1.5.2
+node scripts/verify-version.mjs --tag=v1.6.0
 ```
 
 ## GitHub CI 发包
@@ -101,23 +106,26 @@ node scripts/verify-version.mjs --tag=v1.5.2
 CI 只会在推送三段式 tag 时构建插件包：
 
 ```bash
-npm run set-version -- 1.5.2
+npm run set-version -- 1.6.0
 npm test
 npm run build
+npm run check:bundles
 git add package.json package-lock.json
-git commit -m "release v1.5.2"
-git tag v1.5.2
+git commit -m "release v1.6.0"
+git tag v1.6.0
 git push origin main
-git push origin v1.5.2
+git push origin v1.6.0
 ```
 
-tag 必须匹配 `v1.5.2` 这种格式。构建完成后，GitHub Actions 会创建对应的 GitHub Release，并只上传：
+tag 必须匹配 `v1.6.0` 这种格式。构建完成后，GitHub Actions 会创建对应的 GitHub Release，并只上传：
 
-- `linuxdo-friends-v1.5.2-chrome.zip`
-- `linuxdo-friends-v1.5.2-firefox.zip`
+- `linuxdo-friends-v1.6.0-chrome.zip`
+- `linuxdo-friends-v1.6.0-firefox.zip`
+
+发布维护事项见 [发版核对记录](./docs/release-readiness-v1.6.0.md)。提交 `docs/releases/vX.Y.Z.md` 后，CI 使用对应文件作为 Release 说明。
 
 AMO 仍然手工提交；同一 tag 页面里 GitHub 自动生成的 `Source code (zip)` 可作为源码包上传。
 
 ## 许可证
 
-本项目基于 MIT 协议开源，详见 [LICENSE](./LICENSE)。
+本项目代码采用 [MIT](./LICENSE)；第三方依赖许可随包提供于 `THIRD_PARTY_NOTICES.txt`。Twemoji 图片采用 CC BY 4.0；自定义图片版权归各自权利人，不适用项目 MIT 或 Twemoji 许可。来源见 [表情资源说明](./public/emoji/README.md)，权利反馈见 [版权与处理方式](./public/emoji/COPYRIGHT.md)。

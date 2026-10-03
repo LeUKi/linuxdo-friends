@@ -141,6 +141,8 @@ async function getState(): Promise<AppState | null> {
 
 export function markFriends(state: AppState) {
   ensurePageStyle();
+  // Preserve queued page changes; suppress only records from our synchronous edits.
+  flushUserMenuMutations();
   suppressFriendMarkerMutations = true;
   sweepDetachedPostFriendNotes();
   clearMarkers();
@@ -161,9 +163,8 @@ export function markFriends(state: AppState) {
     }
   } finally {
     reconcilePostFriendNotes(activePostNoteHosts);
-    window.setTimeout(() => {
-      suppressFriendMarkerMutations = false;
-    }, 0);
+    flushUserMenuMutations();
+    suppressFriendMarkerMutations = false;
   }
 }
 
@@ -413,21 +414,32 @@ function startUserMenuIntegration() {
   scheduleLauncherPlacement();
   startPageThemeObserver();
   if (userMenuObserver) return;
-  userMenuObserver = new MutationObserver((mutations) => {
-    if (mutationsContainPageThemeTarget(mutations)) {
-      observePageThemeTargets();
-      scheduleThemeSync();
-    }
-    scheduleUserMenuEnhancement();
-    scheduleLauncherPlacement();
-    if (!suppressFriendMarkerMutations) scheduleFriendMarkers();
-    if (!suppressFriendActionMutations) scheduleFriendActions();
-  });
+  userMenuObserver = new MutationObserver(handleUserMenuMutations);
   userMenuObserver.observe(document.body, {
     childList: true,
     subtree: true
   });
   window.addEventListener("load", () => scheduleLauncherPlacement(), { once: true });
+}
+
+function handleUserMenuMutations(mutations: MutationRecord[]) {
+  if (mutationsContainPageThemeTarget(mutations)) {
+    observePageThemeTargets();
+    scheduleThemeSync();
+  }
+  scheduleUserMenuEnhancement();
+  scheduleLauncherPlacement();
+  // Both enhancements only change extension-owned nodes; do not bounce between them.
+  if (!suppressFriendMarkerMutations && !suppressFriendActionMutations) {
+    scheduleFriendMarkers();
+    scheduleFriendActions();
+  }
+}
+
+function flushUserMenuMutations() {
+  // Draining before releasing suppression leaves later page mutations observable.
+  const mutations = userMenuObserver?.takeRecords();
+  if (mutations?.length) handleUserMenuMutations(mutations);
 }
 
 function startPageThemeObserver() {
@@ -878,6 +890,7 @@ function isSlideInUserMenu(menu: HTMLElement) {
 
 function enhanceFriendActions(state: AppState) {
   ensurePageStyle();
+  flushUserMenuMutations();
   suppressFriendActionMutations = true;
   try {
     sweepDetachedFriendNoteRows();
@@ -910,9 +923,8 @@ function enhanceFriendActions(state: AppState) {
       closeFriendNoteDialog();
     }
   } finally {
-    window.setTimeout(() => {
-      suppressFriendActionMutations = false;
-    }, 0);
+    flushUserMenuMutations();
+    suppressFriendActionMutations = false;
   }
 }
 

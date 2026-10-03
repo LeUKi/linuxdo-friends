@@ -25,7 +25,9 @@ jobs:
           cache: npm
 
       - name: Validate semver tag and versions
-        run: node scripts/verify-version.mjs --tag="${GITHUB_REF_NAME}"
+        run: |
+          node scripts/verify-version.mjs --tag="${GITHUB_REF_NAME}"
+          test -s "docs/releases/${GITHUB_REF_NAME}.md"
 
       - name: Install dependencies
         run: npm ci
@@ -41,6 +43,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Check bundle boundaries and content scripts
+        run: npm run check:bundles
 
       - name: Lint Firefox package
         run: npm run lint:firefox
@@ -61,6 +66,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
+          body_path: docs/releases/${{ github.ref_name }}.md
           files: |
             packages/linuxdo-friends-${{ github.ref_name }}-chrome.zip
             packages/linuxdo-friends-${{ github.ref_name }}-firefox.zip

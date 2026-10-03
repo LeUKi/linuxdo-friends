@@ -1,8 +1,8 @@
 # Chrome Web Store 提交说明
 
-更新日期：2026-07-04
+更新日期：2026-10-03
 
-本说明用于把当前扩展准备成 Chrome Web Store 提交材料。当前执行范围只做披露一致性修复，不删除功能、不改迁移行为、不提交到 Chrome Web Store Dashboard。
+本说明用于把当前扩展准备成 Chrome Web Store 提交材料。版本与发布包检查见本次发布核对记录；构建包不代表已通过商店审核。
 
 官方参考：
 
@@ -57,6 +57,10 @@
 
 用于用户配置 Telegram Bot Token / Chat ID 后发送测试消息和启用后的通知消息。未配置或未触发通知时不调用。
 
+### `https://linuxdo-uploads.s3.ldstatic.com/*`
+
+用于下载 linux.do 表情目录指向、且未被内置资源精确覆盖的表情图片。仅作为图片读取和本地缓存，不执行远程代码；请求使用 `credentials: omit`，不上传好友配置或凭据。这是 v1.6.0 相比 v1.5.2 新增的图片主机权限，应在商店权限说明中同步披露。
+
 ### `https://api.github.com/*`
 
 用于检查 GitHub Release 最新版本，提示用户是否有新版本可用。
@@ -83,12 +87,12 @@
 - 数据不出售。
 - 数据不用于广告。
 - 数据不用于与扩展单一用途无关的画像或信用判断。
-- 数据仅为对应功能发送到对应服务：linux.do 请求服务于用户触发或低频刷新；Telegram API 和 `linuxdo-cloud-save.lafish.workers.dev` 只用于用户配置或启用的通知、云存档流程；GitHub API 和 `github-api.lafish.workers.dev` 用于扩展界面打开时的版本更新检查。
+- 数据仅为对应功能发送到对应服务：linux.do 请求服务于手动刷新或用户设定间隔的自动刷新；表情 CDN 仅提供图片；Telegram API 和 `linuxdo-cloud-save.lafish.workers.dev` 只用于用户配置或启用的通知、云存档流程；GitHub API 和 `github-api.lafish.workers.dev` 用于扩展界面打开时的版本更新检查。自动捞料最短为 10 秒，不应统一宣传为“低频刷新”。
 - 数据处理遵守 Chrome Web Store User Data Policy 和 Limited Use 要求。
 
 ## 隐私政策链接
 
-提交前应把 `docs/privacy-policy.md` 发布到公开 HTTPS URL，并在 Chrome Web Store 表单中填写该 URL。仓库内草案不能代替最终可访问链接，除非仓库页面本身对审核者公开可访问。
+提交前应把 `docs/privacy-policy.md` 发布到公开 HTTPS URL，并在 Chrome Web Store 表单中填写该 URL。可使用公开仓库页面 `https://github.com/LeUKi/linuxdo-friends/blob/main/docs/privacy-policy.md`；需确认公开内容已包含本次更新，本地文件不能代替公开政策。
 
 ## 商店文案草案
 
@@ -115,12 +119,14 @@
 
 当前 Vite 构建启用了 `sourcemap: true`，`scripts/package-extension.mjs` 会把 `dist-chrome/` 原样打包，因此 release zip 会包含 `.map` 文件。当前建议保留这一行为：项目开源，source map 有助于审核透明度和问题诊断；同时必须保证仓库源码和打包产物中没有硬编码个人密钥、Token 或 Cookie。
 
+两浏览器包同时包含项目 `LICENSE`、锁定生产依赖的完整 `THIRD_PARTY_NOTICES.txt` 及 Twemoji 来源和 CC BY 4.0 许可。站点自定义图片的来源记录不等于再分发许可；v1.6.0 的 472 张自定义图片仍需核实权利依据，见 [发布核对记录](./release-readiness-v1.6.0.md)。
+
 发布前检查：
 
 ```bash
 npm run build
-npm run package:chrome -- --name linuxdo-friends-v1.4.0-chrome.zip
-zipinfo packages/linuxdo-friends-v1.4.0-chrome.zip | sort
+npm run package:chrome -- --name linuxdo-friends-v1.6.0-chrome.zip
+zipinfo packages/linuxdo-friends-v1.6.0-chrome.zip | sort
 ```
 
 如果之后决定从商店包排除 source map，应作为单独的 package-only 变更实现并验证，不要顺手改运行时逻辑。

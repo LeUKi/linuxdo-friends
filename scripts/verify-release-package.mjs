@@ -30,7 +30,7 @@ if (args.browser === "chrome") {
   assertNotIncludes("Firefox sidePanel permission", manifest.permissions, "sidePanel");
 }
 
-for (const fileName of ["service-worker.js", "content-script.js", "cloud-save-complete.js"]) {
+for (const fileName of ["service-worker.js", "content-script.js", "cloud-save-complete.js", "LICENSE", "THIRD_PARTY_NOTICES.txt", "emoji/README.md", "emoji/COPYRIGHT.md", "emoji/LICENSE-twemoji-graphics.txt"]) {
   if (!zipContains(args.zip, fileName)) {
     throw new Error(`${args.zip} is missing ${fileName}`);
   }
@@ -59,9 +59,9 @@ function readZipJson(zipPath, fileName) {
 }
 
 function readZipText(zipPath, fileName) {
-  const result = spawnSync("unzip", ["-p", zipPath, fileName], { encoding: "utf8" });
+  const result = spawnSync("unzip", ["-p", zipPath, fileName], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   if (result.status !== 0) {
-    throw new Error(`Failed to read ${fileName} from ${zipPath}: ${result.stderr}`);
+    throw new Error(`Failed to read ${fileName} from ${zipPath}: ${result.error?.message ?? result.stderr}`);
   }
   return result.stdout;
 }

@@ -34,6 +34,8 @@ of the upstream Twemoji asset license.
   Twemoji contributors. The Discourse wrapper code is MIT licensed.
 - Public site directory: https://linux.do/emojis.json
 
+Copyright questions and resource reports: see [COPYRIGHT.md](./COPYRIGHT.md).
+
 ## Rebuilding the bundle
 
 Ordinary builds never access the network. They validate every entry, file size,
