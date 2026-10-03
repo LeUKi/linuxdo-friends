@@ -1,11 +1,9 @@
-import React, { useContext, useEffect, useState } from "react";
-import { AvatarImageContext } from "./AvatarContext";
+import React, { useEffect, useState } from "react";
 import type { UserIdentityView } from "../popup/selectors";
 
 export function UserIdentityRow({ identity, compact = false }: { identity: UserIdentityView; compact?: boolean }) {
-  const allowRemoteAvatar = useContext(AvatarImageContext);
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const shouldRenderImage = identity.avatarUrl && (allowRemoteAvatar || identity.avatarUrl.startsWith("data:image/")) && !avatarFailed;
+  const shouldRenderImage = identity.avatarUrl?.startsWith("data:image/") && !avatarFailed;
 
   useEffect(() => {
     setAvatarFailed(false);

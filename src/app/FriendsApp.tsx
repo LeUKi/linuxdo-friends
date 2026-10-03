@@ -84,7 +84,6 @@ import {
 } from "../state/atoms";
 import { VersionBadge } from "./VersionStatus";
 import { StopActivityControl } from "./StopActivityControl";
-import { AvatarImageContext } from "./AvatarContext";
 import { FriendCandidateList } from "./FriendManagement";
 import { FriendNotePreview, type FriendNoteSaveResult } from "./FriendNoteEditor";
 import { kindIcon } from "./activityKinds";
@@ -129,6 +128,7 @@ import type {
   Username
 } from "../shared/types";
 import { DREDGE_REFRESH_UNAVAILABLE_MESSAGE, deriveDredgeRefreshAvailability, deriveTimedActivityRefreshScopes } from "../domain/activityRefresh";
+import { avatarTargets } from "../domain/avatar";
 import { normalizeUsername } from "../domain/friends";
 import { deriveRequestStatsView } from "../domain/requestStats";
 import {
@@ -430,6 +430,10 @@ export function FriendsApp({
   const siteDataTaskRunning = visibleSiteDataProgress?.status === "running" || timedActivityRefresh.aggregateProgress?.progress.status === "running";
   const refreshDisabled = loading || siteDataTaskRunning || friends.length === 0;
   const dredgeProgressDisplay = useMemo(() => deriveDredgeProgressDisplay(displayDredgeProgress), [displayDredgeProgress]);
+  const avatarTargetSignature = useMemo(
+    () => avatarTargets(state).map((target) => `${target.username}\t${target.avatarUrl}`).join("\n"),
+    [state.followedUsers, state.friendProfiles, state.friends]
+  );
 
   useEffect(() => {
     if (!appStateLoaded) return;
@@ -438,19 +442,11 @@ export function FriendsApp({
   }, [appStateLoaded, state.friends, updateUiScene, userFilter]);
 
   useEffect(() => {
-    if (surface !== "side-panel") return;
-    const avatarUsernames = new Set([
-      ...Object.keys(state.friends),
-      ...Object.keys(state.followedUsers),
-      ...Object.keys(state.friendProfiles)
-    ]);
-    const missingCachedAvatars = [...avatarUsernames].filter((username) => {
-      const sourceUrl = state.friendProfiles[username]?.avatarUrl || state.followedUsers[username]?.avatarUrl;
-      return sourceUrl && !state.avatarCache[username];
-    });
-    if (missingCachedAvatars.length === 0) return;
-    void cacheAvatars(missingCachedAvatars);
-  }, [cacheAvatars, state.avatarCache, state.followedUsers, state.friendProfiles, state.friends, surface]);
+    if (!appStateLoaded) return;
+    const usernames = avatarTargets(state).map((target) => target.username);
+    if (usernames.length === 0) return;
+    void cacheAvatars(usernames);
+  }, [appStateLoaded, avatarTargetSignature, cacheAvatars, pageScriptStatus.status]);
 
   function jumpToUserFeed(username: Username) {
     feedViewport.requestTop();
@@ -515,7 +511,6 @@ export function FriendsApp({
     : null;
 
   return (
-    <AvatarImageContext.Provider value={surface === "in-page"}>
       <main className={`shell shell-${surface}`}>
         <div className="sticky-top">
           <header className="header">
@@ -703,7 +698,6 @@ export function FriendsApp({
         />
       ) : null}
       </main>
-    </AvatarImageContext.Provider>
   );
 }
 

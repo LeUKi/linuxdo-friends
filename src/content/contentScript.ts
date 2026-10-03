@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { classifyFetchResponse } from "../api/responseClassifier";
+import { validateAvatarFetchResponse } from "../api/avatarImage";
 import { activityRequestFailure, runActivityRequest, throwIfActivityRequestAborted } from "../shared/activityRequest";
 import { retryAfterMilliseconds } from "../api/emojiCatalog";
 import { isCloudflareChallengeElement, isCloudflareChallengeTitle } from "../shared/cloudflareChallenge";
@@ -17,6 +18,7 @@ import type {
   ActivityRefreshRequestKind,
   ContentScriptActivityResponse,
   ContentScriptAvatarResponse,
+  ContentScriptAvatarCancelResponse,
   ContentScriptCommand,
   ContentScriptCurrentAccountResponse,
   ContentScriptEmojiResponse,
@@ -87,8 +89,12 @@ let lastHeartbeatStatus: "pending" | "connected" | "disconnected" = "pending";
 let latestState: AppState | null = null;
 const activityRequestControllers = new Map<string, AbortController>();
 const cancelledActivityRequests = new Map<string, number>();
+const avatarRequestControllers = new Map<string, AbortController>();
+const cancelledAvatarRequests = new Map<string, number>();
 const activityCancellationRetentionMs = 70_000;
+const avatarCancellationRetentionMs = 70_000;
 const maxActivityCancellationRecords = 128;
+const maxAvatarCancellationRecords = 128;
 let lastPageTheme: PageTheme | null = null;
 let routePopstateListener: (() => void) | null = null;
 let originalPushState: History["pushState"] | null = null;
@@ -1996,6 +2002,9 @@ function runContentScriptCommand(message: ContentScriptCommand): Promise<Content
   if (message.type === "linuxdoFriends.cancelActivityRequest") {
     return Promise.resolve(cancelActivityRequestFromPage(message.requestId));
   }
+  if (message.type === "linuxdoFriends.cancelAvatarRequest") {
+    return Promise.resolve(cancelAvatarRequestFromPage(message.requestId));
+  }
   if (message.type === "linuxdoFriends.getPageStatus") return Promise.resolve({ ok: true, page: readPageStatus() });
   if (message.type === "linuxdoFriends.extractEmojiImage") return extractEmojiImageFromPage(message.url, message.requestId);
   if (message.type === "linuxdoFriends.cancelEmojiImage") return Promise.resolve(cancelEmojiImageFromPage(message.requestId));
@@ -2003,7 +2012,7 @@ function runContentScriptCommand(message: ContentScriptCommand): Promise<Content
   if (message.type === "linuxdoFriends.extractCurrentAccount") return extractCurrentAccountFromPage();
   if (message.type === "linuxdoFriends.extractFollowing") return extractFollowingFromPage();
   if (message.type === "linuxdoFriends.extractProfile") return extractProfileFromPage(message.username);
-  if (message.type === "linuxdoFriends.extractAvatar") return extractAvatarFromPage(message.username, message.avatarUrl);
+  if (message.type === "linuxdoFriends.extractAvatar") return extractAvatarFromPage(message.username, message.avatarUrl, message.requestId);
   if (message.type === "linuxdoFriends.navigateInPage") return navigateInPage(message.url);
   return runPageActivityRequest(message);
 }
@@ -2191,44 +2200,77 @@ async function extractActivityStepFromPage(
 
 async function extractAvatarFromPage(
   username: Username,
-  avatarUrl: string
+  avatarUrl: string,
+  requestId?: string
 ): Promise<ContentScriptAvatarResponse> {
   const normalizedUsername = normalizeUsername(username);
+  const responseIdentity = requestId ? { requestId } : {};
   if (!normalizedUsername || !isLinuxDoAvatarUrl(avatarUrl)) {
-    return { ok: false, reason: "unavailable", error: "头像地址不在允许范围内。" };
+    return { ok: false, reason: "unavailable", error: "头像地址不在允许范围内。", ...responseIdentity };
   }
+  if (requestId) {
+    pruneCancelledAvatarRequests();
+    if (cancelledAvatarRequests.has(requestId)) {
+      return { ok: false, reason: "network_error", error: "页面内头像下载已取消。", requestCount: 0, requestAttemptedAts: [], requestId, cancellationSupported: true };
+    }
+    if (avatarRequestControllers.has(requestId)) {
+      return { ok: false, reason: "unavailable", error: "头像请求标识正在使用中。", requestCount: 0, requestAttemptedAts: [], requestId, cancellationSupported: true };
+    }
+  }
+  const controller = new AbortController();
+  if (requestId) avatarRequestControllers.set(requestId, controller);
   let requestedAt: string | null = null;
+  const stats = () => ({ requestCount: requestedAt ? 1 : 0, requestAttemptedAts: requestedAt ? [requestedAt] : [] });
   try {
-    const url = new URL(avatarUrl);
-    const requestCount = 1;
-    requestedAt = new Date().toISOString();
-    const response = await fetch(`${url.pathname}${url.search}`, {
-      credentials: "same-origin",
-      headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8" }
-    });
-    if (!response.ok) {
-      return { ok: false, reason: response.status === 429 ? "rate_limited" : "network_error", error: `头像加载失败：${response.status}`, requestCount, requestAttemptedAts: [requestedAt] };
-    }
-    const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() || "image/png";
-    if (!["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"].includes(contentType)) {
-      return { ok: false, reason: "invalid_response", error: "头像响应不是图片。", requestCount, requestAttemptedAts: [requestedAt] };
-    }
-    const blob = await response.blob();
-    if (blob.size > 96_000) {
-      return { ok: false, reason: "invalid_response", error: "头像图片过大，未缓存。", requestCount, requestAttemptedAts: [requestedAt] };
+    const result = await runActivityRequest(async (signal) => {
+      const abort = () => controller.abort(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const url = new URL(avatarUrl);
+        requestedAt = new Date().toISOString();
+        const response = await fetch(`${url.pathname}${url.search}`, {
+          credentials: "same-origin",
+          headers: { Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8" },
+          signal: controller.signal
+        });
+        throwIfActivityRequestAborted(signal);
+        throwIfActivityRequestAborted(controller.signal);
+        const validated = await validateAvatarFetchResponse(response);
+        throwIfActivityRequestAborted(signal);
+        throwIfActivityRequestAborted(controller.signal);
+        if (!validated.ok) return validated;
+        const dataUrl = await blobToDataUrl(validated.blob, signal);
+        throwIfActivityRequestAborted(signal);
+        return { ...validated, dataUrl };
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    }, { signal: controller.signal, timeoutMs: 30_000 });
+    if (!result.ok) {
+      return { ok: false, reason: result.reason, error: result.message, retryAfterMs: result.retryAfterMs, ...stats(), ...responseIdentity, cancellationSupported: Boolean(requestId) };
     }
     return {
       ok: true,
       username: normalizedUsername,
       sourceUrl: avatarUrl,
-      dataUrl: await blobToDataUrl(blob),
-      contentType,
-      byteLength: blob.size,
-      requestCount,
-      requestAttemptedAts: [requestedAt]
+      dataUrl: result.dataUrl,
+      contentType: result.contentType,
+      byteLength: result.byteLength,
+      ...stats(),
+      ...responseIdentity
     };
-  } catch {
-    return { ok: false, reason: "network_error", error: "页面内头像加载失败。", requestCount: 1, requestAttemptedAts: [requestedAt ?? new Date().toISOString()] };
+  } catch (error) {
+    const failure = activityRequestFailure(error, "existing_tab");
+    return {
+      ok: false,
+      reason: failure?.reason ?? "network_error",
+      error: failure?.reason === "timeout" ? "头像请求超过 30 秒未完成。" : controller.signal.aborted ? "页面内头像下载已取消。" : "页面内头像加载失败。",
+      ...stats(),
+      ...responseIdentity,
+      cancellationSupported: Boolean(requestId)
+    };
+  } finally {
+    if (requestId && avatarRequestControllers.get(requestId) === controller) avatarRequestControllers.delete(requestId);
   }
 }
 
@@ -2281,12 +2323,14 @@ function isContentScriptCommand(value: unknown): value is ContentScriptCommand {
   const message = value as { type?: unknown; username?: unknown; kind?: unknown; avatarUrl?: unknown; step?: unknown; requestId?: unknown };
   if (message.type === "linuxdoFriends.getPageStatus") return true;
   if (message.type === "linuxdoFriends.cancelActivityRequest") return isActivityRequestId(message.requestId);
+  if (message.type === "linuxdoFriends.cancelAvatarRequest") return isActivityRequestId(message.requestId);
   if (message.type === "linuxdoFriends.extractEmojis") return true;
   if (message.type === "linuxdoFriends.extractCurrentAccount") return true;
   if (message.type === "linuxdoFriends.extractFollowing") return true;
   if (message.type === "linuxdoFriends.navigateInPage") return typeof (message as { url?: unknown }).url === "string";
   if (message.type === "linuxdoFriends.extractAvatar") {
-    return typeof message.username === "string" && message.username.trim().length > 0 && typeof message.avatarUrl === "string";
+    return typeof message.username === "string" && message.username.trim().length > 0 && typeof message.avatarUrl === "string" &&
+      (message.requestId === undefined || isActivityRequestId(message.requestId));
   }
   return (
     (message.type === "linuxdoFriends.extractActivity" || message.type === "linuxdoFriends.extractProfile") &&
@@ -2325,20 +2369,45 @@ function isLinuxDoRelativeJsonPath(path: string): boolean {
 function isLinuxDoAvatarUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "linux.do" && (url.pathname.startsWith("/user_avatar/") || url.pathname.startsWith("/letter_avatar/"));
+    return url.origin === "https://linux.do" && !url.username && !url.password && (url.pathname.startsWith("/user_avatar/") || url.pathname.startsWith("/letter_avatar/"));
   } catch {
     return false;
   }
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+function cancelAvatarRequestFromPage(requestId: string): ContentScriptAvatarCancelResponse {
+  pruneCancelledAvatarRequests();
+  cancelledAvatarRequests.set(requestId, Date.now() + avatarCancellationRetentionMs);
+  pruneCancelledAvatarRequests();
+  const controller = avatarRequestControllers.get(requestId);
+  controller?.abort();
+  return { ok: true, requestId, cancelled: Boolean(controller), cancellationSupported: true };
+}
+
+function pruneCancelledAvatarRequests() {
+  const now = Date.now();
+  for (const [requestId, expiresAt] of cancelledAvatarRequests) {
+    if (expiresAt <= now) cancelledAvatarRequests.delete(requestId);
+  }
+  while (cancelledAvatarRequests.size > maxAvatarCancellationRecords) {
+    cancelledAvatarRequests.delete(cancelledAvatarRequests.keys().next().value!);
+  }
+}
+
+function blobToDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    const cleanup = () => signal?.removeEventListener("abort", abort);
+    const abort = () => { reader.abort(); cleanup(); reject(new Error("Avatar conversion cancelled")); };
+    if (signal?.aborted) { reject(new Error("Avatar conversion cancelled")); return; }
+    signal?.addEventListener("abort", abort, { once: true });
     reader.addEventListener("load", () => {
+      cleanup();
       if (typeof reader.result === "string") resolve(reader.result);
       else reject(new Error("Avatar conversion failed"));
     });
-    reader.addEventListener("error", () => reject(reader.error ?? new Error("Avatar conversion failed")));
+    reader.addEventListener("error", () => { cleanup(); reject(reader.error ?? new Error("Avatar conversion failed")); });
+    reader.addEventListener("abort", () => { cleanup(); reject(new Error("Avatar conversion cancelled")); });
     reader.readAsDataURL(blob);
   });
 }

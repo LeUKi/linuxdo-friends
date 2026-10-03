@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { defaultAppState } from "./defaultState";
-import { deriveRequestStatsView, recordRequestAttempts } from "./requestStats";
+import { deriveRequestStatsView, mergeRequestStatsDelta, recordRequestAttempts } from "./requestStats";
 
 describe("request stats", () => {
+  it("merges a finished refresh with concurrent avatar attempts without duplicating the baseline", () => {
+    const at = new Date(2026, 9, 3, 9, 10);
+    const before = recordRequestAttempts(defaultAppState, { family: "avatar", count: 4, at });
+    const refresh = recordRequestAttempts(before, { family: "profile", count: 2, at });
+    const latest = recordRequestAttempts(before, { family: "avatar", count: 1, at });
+    expect(mergeRequestStatsDelta(before.requestStats, refresh.requestStats, latest.requestStats)).toMatchObject({
+      total: 7, byFamily: { avatar: 5, profile: 2 }, days: { "2026-10-03": { total: 7, hours: { "09": 7 }, byFamily: { avatar: 5, profile: 2 } } }
+    });
+  });
   it("records attempted requests into all-time, local-day, and hourly buckets", () => {
     const state = recordRequestAttempts(defaultAppState, {
       family: "activity",

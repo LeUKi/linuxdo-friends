@@ -2206,12 +2206,14 @@ describe("content script friend markers", () => {
         } as Response
       )
     );
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() })));
 
     await import("./contentScript");
     const response = await new Promise((resolve) => {
       listener?.(
         {
           type: "linuxdoFriends.extractAvatar",
+          requestId: "avatar-1",
           username: "Neil",
           avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png"
         },
@@ -2222,6 +2224,7 @@ describe("content script friend markers", () => {
 
     expect(response).toMatchObject({
       ok: true,
+      requestId: "avatar-1",
       username: "neil",
       sourceUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png",
       contentType: "image/png",
@@ -2231,6 +2234,124 @@ describe("content script friend markers", () => {
     expect((response as { dataUrl?: string }).dataUrl).toMatch(/^data:image\/png;base64,/);
     expect((response as { requestAttemptedAts?: string[] }).requestAttemptedAts).toHaveLength(1);
     expect(fetch).toHaveBeenCalledWith("/user_avatar/linux.do/neil/48/1.png", expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("cancels an in-flight avatar extraction request", async () => {
+    let listener: ((message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean) | null = null;
+    vi.stubGlobal("chrome", {
+      runtime: {
+        sendMessage: vi.fn(async () => ({ ok: true, data: defaultAppState })),
+        onMessage: {
+          addListener: vi.fn((callback) => {
+            listener = callback;
+          })
+        }
+      },
+      storage: {
+        onChanged: {
+          addListener: vi.fn()
+        }
+      }
+    });
+    vi.stubGlobal("fetch", vi.fn((_url, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("AbortError", "AbortError")), { once: true });
+    })));
+
+    await import("./contentScript");
+    const pending = new Promise((resolve) => {
+      listener?.(
+        {
+          type: "linuxdoFriends.extractAvatar",
+          requestId: "avatar-cancel",
+          username: "Neil",
+          avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png"
+        },
+        {},
+        resolve
+      );
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const cancel = await new Promise((resolve) => {
+      listener?.({ type: "linuxdoFriends.cancelAvatarRequest", requestId: "avatar-cancel" }, {}, resolve);
+    });
+
+    expect(cancel).toMatchObject({ ok: true, requestId: "avatar-cancel", cancelled: true });
+    expect(await pending).toMatchObject({ ok: false, requestId: "avatar-cancel", cancellationSupported: true });
+  });
+
+  it.each([
+    "fetch never resolves",
+    "response body never finishes",
+    "FileReader conversion never finishes"
+  ] as const)("times out avatar extraction after 30 seconds when %s", async (caseName) => {
+    vi.useFakeTimers();
+    const listener = await setupAvatarExtractionListener();
+    const aborts: AbortSignal[] = [];
+    const fileReaderAborts = vi.fn();
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() })));
+    if (caseName === "fetch never resolves") {
+      vi.stubGlobal("fetch", vi.fn((_url, init?: RequestInit) => new Promise((_resolve, reject) => {
+        if (init?.signal) aborts.push(init.signal);
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("AbortError", "AbortError")), { once: true });
+      })));
+    } else if (caseName === "response body never finishes") {
+      vi.stubGlobal("fetch", vi.fn((_url, init?: RequestInit) => {
+        if (init?.signal) aborts.push(init.signal);
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([97, 98, 99]));
+          }
+        });
+        return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "image/png" } }));
+      }));
+    } else {
+      class HangingFileReader extends EventTarget {
+        result: string | ArrayBuffer | null = null;
+        error: DOMException | null = null;
+        readAsDataURL() {}
+        abort() { fileReaderAborts(); this.dispatchEvent(new Event("abort")); }
+      }
+      vi.stubGlobal("FileReader", HangingFileReader);
+      vi.stubGlobal("fetch", vi.fn((_url, init?: RequestInit) => {
+        if (init?.signal) aborts.push(init.signal);
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "image/png" }),
+          blob: async () => new Blob(["abc"], { type: "image/png" })
+        } as Response);
+      }));
+    }
+
+    const pending = new Promise((resolve) => {
+      listener(
+        {
+          type: "linuxdoFriends.extractAvatar",
+          requestId: `avatar-timeout-${caseName}`,
+          username: "Neil",
+          avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png"
+        },
+        {},
+        resolve
+      );
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    expect(aborts[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(pending).resolves.toMatchObject({
+      ok: false,
+      requestId: `avatar-timeout-${caseName}`,
+      reason: "timeout",
+      error: "头像请求超过 30 秒未完成。",
+      cancellationSupported: true
+    });
+    expect(aborts[0]?.aborted).toBe(true);
+    if (caseName === "FileReader conversion never finishes") expect(fileReaderAborts).toHaveBeenCalledTimes(1);
+    const lateCancel = await new Promise((resolve) => {
+      listener({ type: "linuxdoFriends.cancelAvatarRequest", requestId: `avatar-timeout-${caseName}` }, {}, resolve);
+    });
+    expect(lateCancel).toMatchObject({ ok: true, requestId: `avatar-timeout-${caseName}`, cancelled: false });
+    vi.useRealTimers();
   });
 
   it("rejects avatar extraction for non-linux.do image URLs", async () => {
@@ -2954,6 +3075,27 @@ function postFriendNoteTexts() {
   return Array.from(document.querySelectorAll<HTMLElement>(".linuxdo-friends-post-note")).map(
     (host) => postFriendNotePreview(host)?.textContent ?? ""
   );
+}
+
+async function setupAvatarExtractionListener() {
+  let listener!: (message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean;
+  vi.stubGlobal("chrome", {
+    runtime: {
+      sendMessage: vi.fn(async () => ({ ok: true, data: defaultAppState })),
+      onMessage: {
+        addListener: vi.fn((callback) => {
+          listener = callback;
+        })
+      }
+    },
+    storage: {
+      onChanged: {
+        addListener: vi.fn()
+      }
+    }
+  });
+  await import("./contentScript");
+  return listener;
 }
 
 async function activityMessageHarness() {

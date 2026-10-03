@@ -1,4 +1,5 @@
 import { sortActivityItems } from "../domain/activity";
+import { avatarSourceForUsername, fallbackAvatarCacheEntry, preferredAvatarCacheEntry } from "../domain/avatar";
 import { deriveTimedActivityRefreshScopes, effectiveActivityKindsForFriend, latestRefreshForScope, planActivityRefreshTargets, scopeLabel } from "../domain/activityRefresh";
 import { normalizeUsername } from "../domain/friends";
 import type {
@@ -337,10 +338,12 @@ export function identityForUsername(
   const username = normalizeUsername(usernameInput);
   const profile = state.friendProfiles[username];
   const followed = state.followedUsers[username];
+  const exactCache = preferredAvatarCacheEntry(state, username, activityFallback?.avatarUrl);
+  const oldCache = fallbackAvatarCacheEntry(state, username);
   return identityForRecord({
     username,
     name: profile?.name || followed?.name || activityFallback?.name?.trim(),
-    avatarUrl: state.avatarCache[username]?.dataUrl || profile?.avatarUrl || followed?.avatarUrl || activityFallback?.avatarUrl
+    avatarUrl: exactCache?.dataUrl || oldCache?.dataUrl || avatarSourceForUsername(state, username, activityFallback?.avatarUrl)
   });
 }
 

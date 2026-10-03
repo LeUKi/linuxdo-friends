@@ -8,6 +8,23 @@ export const defaultRequestStats: RequestStatsState = {
   days: {}
 };
 
+/** Merge a completed request batch without overwriting concurrent avatar counts. */
+export function mergeRequestStatsDelta(before: RequestStatsState, after: RequestStatsState, latest: RequestStatsState): RequestStatsState {
+  const add = (old: number | undefined, next: number | undefined, current: number | undefined) => (current ?? 0) + Math.max(0, (next ?? 0) - (old ?? 0));
+  const counters = <K extends string>(old: Partial<Record<K, number>>, next: Partial<Record<K, number>>, current: Partial<Record<K, number>>) =>
+    Object.fromEntries([...new Set([...Object.keys(next), ...Object.keys(current)])].map((key) => [key, add(old[key as K], next[key as K], current[key as K])])) as Partial<Record<K, number>>;
+  return normalizeRequestStats({
+    total: add(before.total, after.total, latest.total),
+    byFamily: counters(before.byFamily, after.byFamily, latest.byFamily),
+    days: Object.fromEntries([...new Set([...Object.keys(after.days), ...Object.keys(latest.days)])].map((date) => {
+      const old = before.days[date] ?? emptyDay(date);
+      const next = after.days[date] ?? emptyDay(date);
+      const current = latest.days[date] ?? emptyDay(date);
+      return [date, { date, total: add(old.total, next.total, current.total), hours: counters(old.hours, next.hours, current.hours), byFamily: counters(old.byFamily, next.byFamily, current.byFamily) }];
+    }))
+  });
+}
+
 export interface RequestStatsDayView {
   date: string;
   label: string;

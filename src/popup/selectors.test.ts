@@ -28,7 +28,11 @@ describe("popup selectors", () => {
       avatarUrl: "https://linux.do/follow.png",
       source: "manual"
     });
-    const state = addFriendFromProfile(withFollow, {
+    const followedOlder = {
+      ...withFollow,
+      followedUsers: { ...withFollow.followedUsers, neil: { ...withFollow.followedUsers.neil, updatedAt: "2026-06-27T00:00:00.000Z" } }
+    };
+    const state = addFriendFromProfile(followedOlder, {
       username: "Neil",
       name: "Profile Name",
       avatarUrl: "https://linux.do/profile.png",
@@ -98,6 +102,45 @@ describe("popup selectors", () => {
       primary: "Profile Name",
       secondary: "@neil",
       avatarUrl: "https://linux.do/profile.png"
+    });
+  });
+
+  it("prefers exact cached avatars and falls back to an old cached avatar while a new source is pending", () => {
+    const state = {
+      ...addFriendFromProfile(defaultAppState, {
+        username: "Neil",
+        name: "Profile Name",
+        avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/new.png?v=2",
+        refreshedAt: "2026-06-28T00:00:00.000Z"
+      }),
+      avatarCache: {
+        neil: {
+          username: "neil",
+          sourceUrl: "https://linux.do/user_avatar/linux.do/neil/48/old.png?v=1",
+          dataUrl: "data:image/png;base64,b2xk",
+          contentType: "image/png",
+          byteLength: 3,
+          updatedAt: "2026-06-27T00:00:00.000Z"
+        }
+      }
+    };
+
+    expect(identityForActivityItem(state, { id: "reply:1", username: "neil", kind: "reply", title: "reply" })).toMatchObject({
+      avatarUrl: "data:image/png;base64,b2xk"
+    });
+
+    const replaced = {
+      ...state,
+      avatarCache: {
+        neil: {
+          ...state.avatarCache.neil,
+          sourceUrl: "https://linux.do/user_avatar/linux.do/neil/48/new.png?v=2",
+          dataUrl: "data:image/png;base64,bmV3"
+        }
+      }
+    };
+    expect(identityForActivityItem(replaced, { id: "reply:1", username: "neil", kind: "reply", title: "reply" })).toMatchObject({
+      avatarUrl: "data:image/png;base64,bmV3"
     });
   });
 

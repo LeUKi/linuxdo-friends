@@ -433,9 +433,7 @@ export const importConfigAtom = atom(null, async (_get, set, json: string) => {
 
 export const cacheAvatarsAtom = atom(null, async (_get, set, usernames?: string[]) => {
   const response = await sendCommand<AppState>({ type: "cacheAvatars", usernames });
-  if (response.ok) {
-    set(appStateAtom, response.data);
-  }
+  if (!response.ok) set(statusMessageAtom, response.error);
 });
 
 export const repairLinuxDoPageScriptAtom = atom(null, async (get, set) => {

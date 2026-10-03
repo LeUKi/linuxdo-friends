@@ -1,6 +1,9 @@
 import { ActivityRequestError, activityRequestFailure, runActivityRequest } from "../shared/activityRequest";
 import { createDredgeRunCoordinator } from "./dredgeRunCoordinator";
+import { createAvatarCacheService } from "./avatars";
+import { createAvatarRequester } from "./avatarRequest";
 import { fetchEmojiCatalog } from "../api/emojiCatalog";
+import { validateCachedAvatar } from "../api/avatarImage";
 import { getBundledEmojiByUrl } from "../domain/bundledEmoji";
 import { emojiCatalogWithBundledFallback } from "../domain/emojiCatalogView";
 import { createEmojiImageRequester } from "./emojiImageRequest";
@@ -13,6 +16,7 @@ import { createEmojiCatalogService, EMOJI_CATALOG_ALARM } from "./emojiCatalog";
 import { loadEmojiCatalog, saveEmojiCatalog } from "../storage/emojiCatalogStorage";
 import { createRefreshAdapter } from "../api/refreshAdapter";
 import { sortActivityItems } from "../domain/activity";
+import { avatarTargets, normalizeAvatarUrl } from "../domain/avatar";
 import { sendLaoFindsTelegramNotifications, sendTelegramMessage, type LaoFindsNotificationSource } from "../domain/telegramNotify";
 import {
   applyScopedActivityRefresh,
@@ -49,7 +53,7 @@ import {
   resetLaoFindsStartedAt,
   upsertDredgeRule
 } from "../domain/laoFinds";
-import { recordRequestAttempts } from "../domain/requestStats";
+import { mergeRequestStatsDelta, recordRequestAttempts } from "../domain/requestStats";
 import {
   defaultUpdateCheckState,
   GITHUB_LATEST_RELEASE_API,
@@ -161,6 +165,7 @@ const pageNavigationRevisions = new Map<number, number>();
 const pendingPageRecovery = new Set<number>();
 const PAGE_SCRIPT_PROBE_TIMEOUT_MS = 2_000;
 let activePageScriptTabId: number | undefined;
+let resettingAvatars = false;
 const CLOUD_AUTH_VERIFIER_STORAGE_KEY = "linuxdoFriendsCloudAuthVerifier";
 const CLOUD_AUTH_WINDOW_STORAGE_KEY = "linuxdoFriendsCloudAuthWindowId";
 const DREDGE_RUN_LEASE_ALARM = "linuxdoFriends.dredgeRunLease";
@@ -173,7 +178,7 @@ let activeAppCommands = 0;
 const emojiConcurrentCommands = new Set<BackgroundCommand["type"]>([
   "getState", "getSiteDataProgress", "getPageScriptStatus", "getUpdateCheck", "getCloudArchiveLocalState",
   "exportConfig", "openOptionsPage", "openSidePanel", "openLinuxDoHome", "openActivityLink", "activateLinuxDoPageTab", "repairLinuxDoPageScript",
-  "sessionStorageGet", "sessionStorageSet", "sessionStorageRemove"
+  "sessionStorageGet", "sessionStorageSet", "sessionStorageRemove", "cacheAvatars"
 ]);
 let stateMigrationReady = ensureStateMigration();
 void stateMigrationReady.catch(() => undefined);
@@ -181,6 +186,18 @@ let resettingEmojiImages = false;
 const requestEmojiImage = createEmojiImageRequester({
   candidateTabIds: linuxDoTabCandidateIds,
   sendMessage: (tabId, command) => chrome.tabs.sendMessage(tabId, command)
+});
+const requestAvatarImage = createAvatarRequester({
+  candidateTabIds: async () => (await linuxDoTabCandidateIds()).filter((id) => pageScriptHeartbeats.get(id)?.status !== "challenge"),
+  sendMessage: (tabId, command) => chrome.tabs.sendMessage(tabId, command)
+});
+const avatarCacheService = createAvatarCacheService({
+  loadState,
+  request: requestAvatarImage,
+  validateCache: validateCachedAvatar,
+  canRequest: () => !resettingAvatars && pageScriptStatusSnapshot().status !== "challenge",
+  pageReady: () => pageScriptStatusSnapshot().status === "connected",
+  commit: commitAvatarCacheResponse
 });
 const emojiImages = createEmojiImageService({
   catalog: async () => emojiCatalogWithBundledFallback(await loadEmojiCatalog()),
@@ -519,7 +536,8 @@ async function dispatch(command: Exclude<BackgroundCommand, { type: "openSidePan
     case "clearLaoFindsItems":
       return ok(await updateAppState(clearLaoFindsItems));
     case "cacheAvatars":
-      return ok(await cacheAvatarsFromExistingTab(command.usernames));
+      await avatarCacheService.enqueue(command.usernames);
+      return ok(await loadState());
     case "getSiteDataProgress":
       return ok(currentSiteDataProgress());
     case "getPageScriptStatus":
@@ -591,6 +609,7 @@ async function importConfig(json: string): Promise<AppState> {
   const file = parseConfigImportJson(json);
   const currentState = await loadState();
   invalidateStateWriters();
+  avatarCacheService.cancel();
   clearActiveSiteDataTask();
   const { state: next } = applyConfigImport(file, nowIso(), currentState);
   await saveState(next);
@@ -766,67 +785,77 @@ async function identifyCurrentAccountDirect(state: AppState): Promise<{ state: A
 }
 
 async function clearCache(): Promise<AppState> {
-  const next = await updateAppState((state) => ({
-    ...state,
-    followedUsers: {},
-    friendProfiles: {},
-    activity: {},
-    activityRefreshLedger: {},
-    activityWatermarks: {},
-    activityFeedWaterlineAt: undefined,
-    laoFindsItems: {},
-    avatarCache: {},
-    lastSync: {
-      ok: true,
-      source: "manual",
-      message: "已清理缓存，佬朋友和设置已保留。",
-      refreshedAt: nowIso()
-    }
-  }));
-  await removeSessionStorageKeys([SITE_DATA_PROGRESS_STORAGE_KEY]);
-  lastSiteDataProgress = null;
-  return next;
+  resettingAvatars = true;
+  try {
+    await avatarCacheService.reset();
+    await dredgeRuns.serialize(async () => undefined);
+    const next = await updateAppState((state) => ({
+      ...state,
+      followedUsers: {},
+      friendProfiles: {},
+      activity: {},
+      activityRefreshLedger: {},
+      activityWatermarks: {},
+      activityFeedWaterlineAt: undefined,
+      laoFindsItems: {},
+      avatarCache: {},
+      lastSync: {
+        ok: true,
+        source: "manual",
+        message: "已清理缓存，佬朋友和设置已保留。",
+        refreshedAt: nowIso()
+      }
+    }));
+    await removeSessionStorageKeys([SITE_DATA_PROGRESS_STORAGE_KEY]);
+    lastSiteDataProgress = null;
+    return next;
+  } finally { resettingAvatars = false; }
 }
 
 async function resetExtension(): Promise<AppState> {
   invalidateStateWriters();
-  resettingEmojiImages = true;
-  let imageResetError: string | undefined;
+  resettingAvatars = true;
   try {
-    await emojiImages.pause();
-    await emojiCatalog.reset();
-    try { await emojiImages.reset(); }
-    catch (error) { imageResetError = error instanceof Error ? error.message : "图片存储暂不可用"; }
-    await chrome.alarms?.clear(EMOJI_IMAGE_ALARM);
-  } finally { resettingEmojiImages = false; }
-  clearActiveSiteDataTask();
-  const next: AppState = {
-    ...defaultAppState,
-    lastSync: imageResetError ? {
-      ok: false,
-      reason: "unavailable",
-      source: "manual",
-      message: `已重置插件配置，但下载图片未能清理：${imageResetError}。可稍后使用“清空下载图片”重试。`,
-      refreshedAt: nowIso()
-    } : {
-      ok: true,
-      source: "manual",
-      message: "已全量重置插件。",
-      refreshedAt: nowIso()
-    }
-  };
-  await saveState(next);
-  stateMigrationReady = Promise.resolve();
-  await removeLocalStorageKeys([UPDATE_CHECK_STORAGE_KEY, CLOUD_AUTH_VERIFIER_STORAGE_KEY, CLOUD_AUTH_WINDOW_STORAGE_KEY, DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY]);
-  await clearCloudAuth();
-  await removeSessionStorageKeys([SITE_DATA_PROGRESS_STORAGE_KEY, PAGE_SCRIPT_STATUS_STORAGE_KEY, ...allUiSceneStorageKeys]);
-  await invalidateTimedActivityNoTargetSessionStateIfTargetable(next);
-  await reconcileRequestStatsAutoSyncAlarm();
-  pageScriptHeartbeats.clear();
-  pendingPageRecovery.clear();
-  activePageScriptTabId = undefined;
-  lastSiteDataProgress = null;
-  return next;
+    await avatarCacheService.reset();
+    await dredgeRuns.serialize(async () => undefined);
+    resettingEmojiImages = true;
+    let imageResetError: string | undefined;
+    try {
+      await emojiImages.pause();
+      await emojiCatalog.reset();
+      try { await emojiImages.reset(); }
+      catch (error) { imageResetError = error instanceof Error ? error.message : "图片存储暂不可用"; }
+      await chrome.alarms?.clear(EMOJI_IMAGE_ALARM);
+    } finally { resettingEmojiImages = false; }
+    clearActiveSiteDataTask();
+    const next: AppState = {
+      ...defaultAppState,
+      lastSync: imageResetError ? {
+        ok: false,
+        reason: "unavailable",
+        source: "manual",
+        message: `已重置插件配置，但下载图片未能清理：${imageResetError}。可稍后使用“清空下载图片”重试。`,
+        refreshedAt: nowIso()
+      } : {
+        ok: true,
+        source: "manual",
+        message: "已全量重置插件。",
+        refreshedAt: nowIso()
+      }
+    };
+    await saveState(next);
+    stateMigrationReady = Promise.resolve();
+    await removeLocalStorageKeys([UPDATE_CHECK_STORAGE_KEY, CLOUD_AUTH_VERIFIER_STORAGE_KEY, CLOUD_AUTH_WINDOW_STORAGE_KEY, DREDGE_RULE_MIGRATION_BACKUP_STORAGE_KEY]);
+    await clearCloudAuth();
+    await removeSessionStorageKeys([SITE_DATA_PROGRESS_STORAGE_KEY, PAGE_SCRIPT_STATUS_STORAGE_KEY, ...allUiSceneStorageKeys]);
+    await invalidateTimedActivityNoTargetSessionStateIfTargetable(next);
+    await reconcileRequestStatsAutoSyncAlarm();
+    pageScriptHeartbeats.clear();
+    pendingPageRecovery.clear();
+    activePageScriptTabId = undefined;
+    lastSiteDataProgress = null;
+    return next;
+  } finally { resettingAvatars = false; }
 }
 
 async function bindCloudSave(): Promise<CloudConfigBindResult> {
@@ -2073,43 +2102,43 @@ async function linuxDoTabCandidateIds(): Promise<number[]> {
   return ids;
 }
 
-async function cacheAvatarsFromExistingTab(usernames?: Username[]): Promise<AppState> {
-  const generation = stateWriteGeneration;
-  const state = await loadState();
-  const targets = avatarCacheTargets(state, usernames);
-  if (targets.length === 0) return state;
-  let nextState = state;
-  for (const target of targets) {
-    const response = await sendToAvailableLinuxDoTab((tabId) => sendExtractAvatarMessage(tabId, target.username, target.avatarUrl));
-    if (!response) continue;
-    nextState = applyContentRequestStats(nextState, "avatar", response);
-    if (!response.ok) continue;
-    nextState = {
-      ...nextState,
-      avatarCache: {
-        ...nextState.avatarCache,
-        [target.username]: {
+async function commitAvatarCacheResponse(
+  sourceUrl: string,
+  response: ContentScriptAvatarResponse,
+  isCurrent: () => boolean
+): Promise<void> {
+  await dredgeRuns.serialize(async () => {
+    const latest = await loadState();
+    if (!isCurrent() || resettingAvatars) return;
+    const state = applyContentRequestStats(latest, "avatar", response);
+    if (!response.ok) {
+      if (state !== latest) await saveState(state);
+      return;
+    }
+    const normalizedSource = normalizeAvatarUrl(sourceUrl);
+    if (!normalizedSource || normalizeAvatarUrl(response.sourceUrl) !== normalizedSource) return;
+    const now = nowIso();
+    let changed = false;
+    const avatarCache = { ...state.avatarCache };
+    for (const target of avatarTargets(state).filter((target) => target.avatarUrl === normalizedSource)) {
+      if (normalizeAvatarUrl(state.avatarCache[target.username]?.sourceUrl) !== normalizedSource ||
+          state.avatarCache[target.username]?.dataUrl !== response.dataUrl ||
+          state.avatarCache[target.username]?.contentType !== response.contentType ||
+          state.avatarCache[target.username]?.byteLength !== response.byteLength) {
+        avatarCache[target.username] = {
           username: target.username,
           sourceUrl: response.sourceUrl,
           dataUrl: response.dataUrl,
           contentType: response.contentType,
           byteLength: response.byteLength,
-          updatedAt: nowIso()
-        }
+          updatedAt: now
+        };
+        changed = true;
       }
-    };
-  }
-  if (nextState !== state) {
-    if (generation !== stateWriteGeneration) {
-      return staleStateWriteResponse("已导入配置，较早的头像缓存结果已丢弃。");
     }
-    await dredgeRuns.serialize(async () => {
-      if (generation !== stateWriteGeneration) return;
-      nextState = { ...nextState, settings: (await loadState()).settings };
-      await saveState(nextState);
-    });
-  }
-  return nextState;
+    if (!isCurrent() || resettingAvatars) return;
+    if (changed || state !== latest) await saveState(changed ? { ...state, avatarCache } : state);
+  });
 }
 
 type LinuxDoContentResponse =
@@ -2169,6 +2198,7 @@ function handlePageHeartbeat(message: ContentScriptHeartbeatMessage, sender: chr
     if (heartbeat.status === "ready" && (previousStatus !== "ready" || recoveryPending)) {
       void stateMigrationReady.then(() => emojiCatalog.refresh({ pageReady: true })).catch(() => undefined);
       if (!resettingEmojiImages) void stateMigrationReady.then(() => emojiImages.start({ pageReady: true })).catch(() => undefined);
+      if (!resettingAvatars) void stateMigrationReady.then(() => avatarCacheService.enqueue(undefined, { pageReady: true })).catch(() => undefined);
     }
   }
   if (sender.tab?.active === true && heartbeat.status === "ready") {
@@ -2439,31 +2469,6 @@ async function activateTab(tab: chrome.tabs.Tab) {
   }
 }
 
-function avatarCacheTargets(state: AppState, usernames?: Username[]): Array<{ username: Username; avatarUrl: string }> {
-  const requested = usernames?.length ? usernames : Object.keys(state.friends);
-  const seen = new Set<Username>();
-  const targets: Array<{ username: Username; avatarUrl: string }> = [];
-  for (const usernameInput of requested) {
-    const username = usernameInput.trim().replace(/^@/, "").toLowerCase();
-    if (!username || seen.has(username)) continue;
-    seen.add(username);
-    const avatarUrl = state.friendProfiles[username]?.avatarUrl || state.followedUsers[username]?.avatarUrl;
-    if (!avatarUrl || state.avatarCache[username]?.sourceUrl === avatarUrl) continue;
-    if (!isLinuxDoAvatarUrl(avatarUrl)) continue;
-    targets.push({ username, avatarUrl });
-  }
-  return targets.slice(0, 20);
-}
-
-function isLinuxDoAvatarUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.hostname === "linux.do" && (url.pathname.startsWith("/user_avatar/") || url.pathname.startsWith("/letter_avatar/"));
-  } catch {
-    return false;
-  }
-}
-
 async function sendExtractFollowingMessage(tabId: number): Promise<ContentScriptFollowingResponse> {
   try {
     const response = (await chrome.tabs.sendMessage(tabId, { type: "linuxdoFriends.extractFollowing" })) as
@@ -2481,19 +2486,6 @@ async function sendExtractCurrentAccountMessage(tabId: number): Promise<ContentS
       | ContentScriptCurrentAccountResponse
       | undefined;
     return response ?? { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面没有响应账号识别请求，请刷新页面后重试。" };
-  } catch {
-    return { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面未加载佬朋友脚本，请刷新 linux.do 页面后重试。" };
-  }
-}
-
-async function sendExtractAvatarMessage(tabId: number, username: Username, avatarUrl: string): Promise<ContentScriptAvatarResponse> {
-  try {
-    const response = (await chrome.tabs.sendMessage(tabId, {
-      type: "linuxdoFriends.extractAvatar",
-      username,
-      avatarUrl
-    })) as ContentScriptAvatarResponse | undefined;
-    return response ?? { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面没有响应头像缓存请求。" };
   } catch {
     return { ok: false, reason: "unavailable", error: "已打开的 linux.do 页面未加载佬朋友脚本，请刷新 linux.do 页面后重试。" };
   }
@@ -2853,14 +2845,25 @@ async function refreshState(
   const generation = stateWriteGeneration;
   const current = await loadState();
   const { state, result } = await run(current);
-  return dredgeRuns.serialize(async () => {
+  const response = await dredgeRuns.serialize(async () => {
     if (generation !== stateWriteGeneration) return ok(await staleStateWriteResponse("已导入配置，较早的刷新结果已丢弃。"));
     // Interval edits are safe during a round. Retain the latest settings when committing fetched data.
     const latest = await loadState();
-    const next = { ...state, settings: latest.settings, lastSync: result };
+    const next = {
+      ...state, settings: latest.settings, avatarCache: latest.avatarCache,
+      requestStats: mergeRequestStatsDelta(current.requestStats, state.requestStats, latest.requestStats), lastSync: result
+    };
     await saveState(next);
     return ok(next);
   });
+  if (generation === stateWriteGeneration) {
+    const updated = new Set([
+      ...Object.keys(state.friendProfiles).filter((username) => state.friendProfiles[username] !== current.friendProfiles[username]),
+      ...Object.keys(state.followedUsers).filter((username) => state.followedUsers[username] !== current.followedUsers[username])
+    ]);
+    if (updated.size) void avatarCacheService.enqueue([...updated]).catch(() => undefined);
+  }
+  return response;
 }
 
 async function updateAppState(updater: (state: AppState) => AppState | Promise<AppState>, preserveRunningRefresh = false): Promise<AppState> {

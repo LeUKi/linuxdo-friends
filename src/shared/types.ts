@@ -581,7 +581,8 @@ export type ContentScriptCommand =
       step?: { kind: ActivityRefreshRequestKind; path: string };
     }
   | { type: "linuxdoFriends.cancelActivityRequest"; requestId: string }
-  | { type: "linuxdoFriends.extractAvatar"; username: Username; avatarUrl: string }
+  | { type: "linuxdoFriends.extractAvatar"; username: Username; avatarUrl: string; requestId?: string }
+  | { type: "linuxdoFriends.cancelAvatarRequest"; requestId: string }
   | { type: "linuxdoFriends.navigateInPage"; url: string };
 
 export interface ContentScriptRequestStats {
@@ -616,8 +617,15 @@ export type ContentScriptProfileResponse =
   | ContentScriptFailureResponse;
 
 export type ContentScriptAvatarResponse =
-  | ({ ok: true; username: Username; sourceUrl: string; dataUrl: string; contentType: string; byteLength: number } & ContentScriptRequestStats)
-  | ContentScriptFailureResponse;
+  | ({ ok: true; username: Username; sourceUrl: string; dataUrl: string; contentType: string; byteLength: number; requestId?: string } & ContentScriptRequestStats)
+  | (ContentScriptFailureResponse & { requestId?: string; retryAfterMs?: number; cancellationSupported?: boolean });
+
+export interface ContentScriptAvatarCancelResponse {
+  ok: true;
+  requestId: string;
+  cancelled: boolean;
+  cancellationSupported?: boolean;
+}
 
 export type ContentScriptNavigationResponse =
   | { ok: true; url: string }
@@ -643,6 +651,7 @@ export interface ContentScriptPageStatusResponse {
 }
 
 export type ContentScriptResponse =
+  | ContentScriptAvatarCancelResponse
   | ContentScriptActivityCancelResponse
   | ContentScriptPageStatusResponse
   | ContentScriptEmojiImageResponse

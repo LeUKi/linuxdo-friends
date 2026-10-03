@@ -2840,12 +2840,14 @@ describe("message contracts", () => {
   });
 
   it("caches known linux.do avatars through an existing tab", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close() {} })));
     const state = addFriendFromProfile(defaultAppState, {
       username: "Neil",
       avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png",
       refreshedAt: "2026-06-28T00:00:00.000Z"
     });
-    const { send, tabs } = await setupWorker({
+    const { send, tabs, localStorage, waitForAvatars } = await setupWorker({
+      realAvatars: true,
       initialState: state,
       tabs: {
         query: vi.fn(async () => [{ id: 123, url: "https://linux.do/t/topic/1" } as chrome.tabs.Tab]),
@@ -2853,7 +2855,7 @@ describe("message contracts", () => {
           ok: true,
           username: "neil",
           sourceUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png",
-          dataUrl: "data:image/png;base64,abc",
+          dataUrl: "data:image/png;base64,YWJj",
           contentType: "image/png",
           byteLength: 3
         }))
@@ -2861,23 +2863,83 @@ describe("message contracts", () => {
     });
 
     const response = await send({ type: "cacheAvatars", usernames: ["Neil"] });
-
-    expect(response).toMatchObject({
-      ok: true,
-      data: {
+    expect(response).toMatchObject({ ok: true });
+    await waitForAvatars();
+    expect(localStorage.dump()).toMatchObject({
+      linuxdoFriendsState: {
         avatarCache: {
           neil: {
             sourceUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png",
-            dataUrl: "data:image/png;base64,abc"
+            dataUrl: "data:image/png;base64,YWJj"
           }
         }
       }
     });
     expect(tabs.sendMessage).toHaveBeenCalledWith(123, {
       type: "linuxdoFriends.extractAvatar",
+      requestId: expect.any(String),
       username: "neil",
       avatarUrl: "https://linux.do/user_avatar/linux.do/neil/48/1.png"
     });
+  });
+
+  it("does not lose concurrent avatar updates when a profile refresh commits", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close() {} })));
+    const sourceUrl = "https://linux.do/user_avatar/linux.do/neil/48/1.png";
+    const profile = createPendingJsonFetch({ user: { username: "neil", name: "New name", avatar_template: sourceUrl } });
+    vi.stubGlobal("fetch", profile.fetchImpl);
+    const initialState = addFriendFromProfile(defaultAppState, { username: "neil", name: "Old name", avatarUrl: sourceUrl, refreshedAt: "2026-01-01T00:00:00Z" });
+    const worker = await setupWorker({ realAvatars: true, initialState, tabs: {
+      query: vi.fn(async () => [{ id: 123, url: "https://linux.do/latest" }]),
+      sendMessage: vi.fn(async () => ({ ok: true, username: "neil", sourceUrl, dataUrl: "data:image/png;base64,YWJj", contentType: "image/png", byteLength: 3, requestCount: 1 }))
+    } });
+    const refresh = worker.send({ type: "refreshFriendProfiles" });
+    await vi.waitFor(() => expect(profile.fetchImpl).toHaveBeenCalled());
+    await worker.send({ type: "cacheAvatars" }); await worker.waitForAvatars();
+    profile.release(); await refresh; await worker.waitForAvatars();
+    const result = worker.localStorage.dump().linuxdoFriendsState as AppState;
+    expect(result.friendProfiles.neil.name).toBe("New name");
+    expect(result.avatarCache.neil.sourceUrl).toBe(sourceUrl);
+    expect(result.requestStats).toMatchObject({ total: 2, byFamily: { avatar: 1, profile: 1 } });
+    expect(worker.tabs.sendMessage.mock.calls.filter(([, message]) => message.type === "linuxdoFriends.extractAvatar")).toHaveLength(1);
+  });
+
+  it("keeps the newest profile while discarding an old URL response and then fills the new URL", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close() {} })));
+    const oldUrl = "https://linux.do/user_avatar/linux.do/neil/48/1.png";
+    const newUrl = `${oldUrl}?v=2`;
+    const initialState = addFriendFromProfile(defaultAppState, { username: "neil", avatarUrl: oldUrl, refreshedAt: "2026-01-01T00:00:00Z" });
+    let release!: (value: unknown) => void;
+    const image = (sourceUrl: string) => ({ ok: true, username: "neil", sourceUrl, dataUrl: "data:image/png;base64,YWJj", contentType: "image/png", byteLength: 3, requestCount: 1 });
+    const sendMessage = vi.fn((_id: number, command: { type: string; avatarUrl?: string }) => command.avatarUrl === oldUrl ? new Promise((resolve) => { release = resolve; }) : Promise.resolve(image(newUrl)));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ user: { username: "neil", name: "New name", avatar_template: newUrl } }))));
+    const worker = await setupWorker({ realAvatars: true, initialState, tabs: { query: vi.fn(async () => [{ id: 123, url: "https://linux.do/latest" }]), sendMessage } });
+    await worker.send({ type: "cacheAvatars" });
+    for (let i = 0; i < 100 && !release; i++) await Promise.resolve();
+    expect(release).toBeTypeOf("function");
+    await worker.send({ type: "refreshFriendProfiles" });
+    release(image(oldUrl));
+    await vi.advanceTimersByTimeAsync(2_000); await worker.waitForAvatars();
+    const result = worker.localStorage.dump().linuxdoFriendsState as AppState;
+    expect(result.friendProfiles.neil).toMatchObject({ name: "New name", avatarUrl: newUrl });
+    expect(result.avatarCache.neil.sourceUrl).toBe(newUrl);
+    expect(result.requestStats).toMatchObject({ total: 3, byFamily: { avatar: 2, profile: 1 } });
+  });
+
+  it("clears an in-flight avatar without letting its late result resurrect cleared data", async () => {
+    const sourceUrl = "https://linux.do/user_avatar/linux.do/neil/48/1.png";
+    let release!: (value: unknown) => void;
+    const sendMessage = vi.fn((_id: number, message: { type: string }) => message.type === "linuxdoFriends.extractAvatar" ? new Promise((resolve) => { release = resolve; }) : Promise.resolve({ ok: true }));
+    const initialState = addFriendFromProfile(defaultAppState, { username: "neil", avatarUrl: sourceUrl, refreshedAt: "2026-01-01T00:00:00Z" });
+    const worker = await setupWorker({ realAvatars: true, initialState, tabs: { query: vi.fn(async () => [{ id: 123 }]), sendMessage } });
+    await worker.send({ type: "cacheAvatars" });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    expect(await worker.send({ type: "clearCache" })).toMatchObject({ ok: true });
+    release({ ok: true, username: "neil", sourceUrl, dataUrl: "data:image/png;base64,YWJj", contentType: "image/png", byteLength: 3 });
+    await worker.waitForAvatars();
+    expect(worker.localStorage.dump()).toMatchObject({ linuxdoFriendsState: { avatarCache: {}, friendProfiles: {}, friends: initialState.friends }, linuxdoFriendsAvatarFetch: { lastStartedAt: 0, retryAt: {} } });
+    expect(sendMessage).toHaveBeenCalledWith(123, { type: "linuxdoFriends.cancelAvatarRequest", requestId: expect.any(String) });
   });
 
   it("records page script heartbeats and prefers the fresh ready tab for fallback requests", async () => {
@@ -3530,13 +3592,15 @@ describe("message contracts", () => {
   });
 
   it("records existing-tab avatar requests reported by the content script", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close() {} })));
     const attemptedAt = new Date(2026, 6, 1, 23, 59).toISOString();
     const state = addFriendFromProfile(defaultAppState, {
       username: "neo",
       avatarUrl: "https://linux.do/user_avatar/linux.do/neo/48/1.png",
       refreshedAt: "2026-06-28T00:00:00.000Z"
     });
-    const { send } = await setupWorker({
+    const { send, localStorage, waitForAvatars } = await setupWorker({
+      realAvatars: true,
       initialState: state,
       tabs: {
         query: vi.fn(async () => [{ id: 456, url: "https://linux.do/latest" } as chrome.tabs.Tab]),
@@ -3544,7 +3608,7 @@ describe("message contracts", () => {
           ok: true,
           username: "neo",
           sourceUrl: "https://linux.do/user_avatar/linux.do/neo/48/1.png",
-          dataUrl: "data:image/png;base64,abc",
+          dataUrl: "data:image/png;base64,YWJj",
           contentType: "image/png",
           byteLength: 3,
           requestCount: 1,
@@ -3554,10 +3618,10 @@ describe("message contracts", () => {
     });
 
     const response = await send({ type: "cacheAvatars", usernames: ["neo"] });
-
-    expect(response).toMatchObject({
-      ok: true,
-      data: {
+    expect(response).toMatchObject({ ok: true });
+    await waitForAvatars();
+    expect(localStorage.dump()).toMatchObject({
+      linuxdoFriendsState: {
         requestStats: {
           total: 1,
           byFamily: { avatar: 1 },
@@ -4259,8 +4323,19 @@ async function setupWorker(
     includeSidePanel?: boolean;
     firefoxDataPermissions?: string[];
     targetBrowser?: "chrome" | "firefox";
+    realAvatars?: boolean;
   } = {}
 ) {
+  let avatarService: ReturnType<typeof import("./avatars")["createAvatarCacheService"]> | undefined;
+  vi.doMock("./avatars", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("./avatars")>();
+    return { createAvatarCacheService: (deps: Parameters<typeof actual.createAvatarCacheService>[0]) => {
+      avatarService = overrides.realAvatars ? actual.createAvatarCacheService(deps) : {
+        enqueue: vi.fn(async () => undefined), reset: vi.fn(async () => undefined), cancel: vi.fn(), idle: async () => undefined
+      };
+      return avatarService;
+    } };
+  });
   let imageEpoch = 0;
   const imageRecords = new Map<string, EmojiImageRecord>();
   const imageBytes = () => [...imageRecords.values()].reduce((sum, image) => sum + image.byteLength, 0);
@@ -4393,6 +4468,7 @@ async function setupWorker(
   expect(listener).toBeTruthy();
   return {
     imageStore,
+    waitForAvatars: () => avatarService?.idle(),
     imageRecords,
     runtime,
     localStorage,
