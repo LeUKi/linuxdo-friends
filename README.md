@@ -6,6 +6,13 @@
 
 佬朋友是 local-first，而不是 local-only。默认数据优先保存在浏览器扩展存储中；用户可以按需启用云存档和 Telegram 通知等可选集成。扩展界面打开时会检查 GitHub Release 更新，并使用 12 小时缓存。
 
+## 安装
+
+已上架 Chrome 和 Firefox 官方扩展商店，可直接安装：
+
+- [Chrome 应用商店](https://chromewebstore.google.com/detail/nohjjfpkbijhjcflmcpmagenbokmpjmp)
+- [Firefox 附加组件](https://addons.mozilla.org/zh-CN/firefox/addon/linuxdo-friends/)
+
 ## 功能
 
 - 管理佬朋友列表，支持手动添加、从已关注列表快速添加，以及为已有佬朋友维护本地优先备注。
